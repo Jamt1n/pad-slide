@@ -235,7 +235,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
         guard l != Language.current else { return }
         Language.current = l; defaults.set(l.rawValue, forKey: "language")
         let old = window, shown = old?.visible == true; window = nil; old?.close()
-        arrange(); refresh()                                          // arrange() renames unnamed displays
         if shown, let old { showArrangement(); window!.topLeft = old.topLeft }
     }
     @objc private func quit() { NSApp.terminate(nil) }
