@@ -1,4 +1,4 @@
-//! Tray icon, arrangement window and start-up. Everything here runs on one thread, which also carries the hooks.
+//! Tray icon, arrangement window and start-up. Everything here runs on one thread.
 use crate::{ble, capture, state::*};
 use padslide::layout::{self, Rect, PIXELS_PER_POINT};
 use std::cell::{Cell, RefCell};
@@ -10,9 +10,9 @@ use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::*;
 use windows::Win32::System::Registry::*;
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::*;
 use windows::Win32::UI::HiDpi::*;
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, ReleaseCapture, SetCapture};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -43,6 +43,9 @@ pub fn run() {
             return;
         }
         log(&format!("--- started {}", env!("CARGO_PKG_VERSION")));
+        // Windows 11 makes the timers of a program with no visible window coarse, which would make the pointer jerky.
+        let exact = PROCESS_POWER_THROTTLING_STATE { Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION, ControlMask: PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, StateMask: 0 };
+        let _ = SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &exact as *const _ as _, size_of_val(&exact) as u32);
         lock(&ENGINE).config.command_is_ctrl = false;
         let instance: HINSTANCE = GetModuleHandleW(None).unwrap().into();
         SCALE.set(GetDpiForSystem() as f64 / 96.0);
@@ -74,7 +77,7 @@ pub fn run() {
         QUIT.store(true, SeqCst);
         ble::stop();
         tray(h, NIM_DELETE);
-        log("stopped");
+        log_last("stopped");
     }
 }
 
@@ -159,8 +162,8 @@ fn paint(h: HWND) {
         }
         let _ = BitBlt(screen, c.left, c.top, w_, h_, Some(dc), c.left, c.top, SRCCOPY);
         SelectObject(dc, old);
+        let _ = DeleteDC(dc); // first, because a font in use is not deleted
         for o in [orange.into(), HGDIOBJ::from(bmp), font.into()] { let _ = DeleteObject(o); }
-        let _ = DeleteDC(dc);
         let _ = EndPaint(h, &ps);
     }
 }
@@ -213,7 +216,7 @@ fn controls(h: HWND, instance: HINSTANCE) {
     make(w!("STATIC"), "×", 0, (384, 382, 14, 22), 0);
     make(w!("EDIT"), "", tab | (ES_NUMBER | ES_RIGHT) as u32, (400, 379, 58, 25), HEIGHT);
     make(w!("BUTTON"), "横竖对调", tab, (470, 377, 84, 29), TURN);
-    make(w!("STATIC"), "", 0, (20, 420, 480, 40), STATUS_LINE);
+    make(w!("STATIC"), "", 0, (20, 412, 480, 56), STATUS_LINE);
     make(w!("BUTTON"), "复制诊断信息", tab, (506, 424, 114, 29), COPY);
 }
 
@@ -227,11 +230,13 @@ fn refresh(h: HWND) {
     unsafe {
         let _ = SetDlgItemTextW(h, STATUS_LINE, &HSTRING::from(if ENABLED.load(SeqCst) { status } else { "已暂停".into() }));
         let list = item(h, DEVICES);
-        SendMessageW(list, CB_RESETCONTENT, None, None);
-        for (_, name) in &hosts { SendMessageW(list, CB_ADDSTRING, None, Some(LPARAM(HSTRING::from(if name.is_empty() { "未命名设备" } else { name }).as_ptr() as isize))); }
-        if hosts.is_empty() { SendMessageW(list, CB_ADDSTRING, None, Some(LPARAM(w!("还没有连接").as_ptr() as isize))); }
-        SendMessageW(list, CB_SETCURSEL, Some(WPARAM(hosts.iter().position(|x| x.0 == device).unwrap_or(if hosts.is_empty() { 0 } else { usize::MAX }))), None);
-        for (id, v) in [(WIDTH, width), (HEIGHT, height)] { if number(h, id) != v { let _ = SetDlgItemInt(h, id, v as u32, false); } }
+        if SendMessageW(list, CB_GETDROPPEDSTATE, None, None).0 == 0 { // not while the user is choosing
+            SendMessageW(list, CB_RESETCONTENT, None, None);
+            for (_, name) in &hosts { SendMessageW(list, CB_ADDSTRING, None, Some(LPARAM(HSTRING::from(if name.is_empty() { "未命名设备" } else { name }).as_ptr() as isize))); }
+            if hosts.is_empty() { SendMessageW(list, CB_ADDSTRING, None, Some(LPARAM(w!("还没有连接").as_ptr() as isize))); }
+            SendMessageW(list, CB_SETCURSEL, Some(WPARAM(hosts.iter().position(|x| x.0 == device).unwrap_or(if hosts.is_empty() { 0 } else { usize::MAX }))), None);
+        }
+        for (id, v) in [(WIDTH, width), (HEIGHT, height)] { if number(h, id) != v && GetFocus() != item(h, id) { let _ = SetDlgItemInt(h, id, v as u32, false); } }
         let _ = InvalidateRect(Some(h), Some(&canvas()), false);
     }
     tray(h, NIM_MODIFY);
@@ -264,7 +269,7 @@ unsafe extern "system" fn window_proc(h: HWND, m: u32, a: WPARAM, b: LPARAM) -> 
                 (COPY, BN_CLICKED) => copy(h),
                 _ => {}
             },
-            WM_STATE => { capture::settle(); refresh(h) } // the link may have dropped while on the tablet
+            WM_STATE => { capture::check(); refresh(h) } // the link may have dropped while on the tablet
             WM_DISPLAYCHANGE => { capture::leave("displays changed"); arrange(); refresh(h) }
             WM_POWERBROADCAST if a.0 as u32 == PBT_APMSUSPEND => capture::leave("sleep"),
             WM_TRAY => match (b.0 & 0xFFFF) as u32 { WM_LBUTTONUP => show(h), WM_RBUTTONUP => menu(h), _ => {} },
@@ -313,7 +318,7 @@ fn menu(h: HWND) {
         let picked = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, None, h, None).0 as usize;
         let _ = DestroyMenu(m);
         match picked {
-            1 => { let on = !ENABLED.fetch_xor(true, SeqCst); lock(&ENGINE).set_available(on && READY.load(SeqCst)); capture::settle(); refresh(h) }
+            1 => { let on = !ENABLED.fetch_xor(true, SeqCst); lock(&ENGINE).set_available(on && READY.load(SeqCst)); capture::check(); refresh(h) }
             2 => show(h),
             3 => set_login(!starts_at_login()),
             4 => { let _ = DestroyWindow(h); }

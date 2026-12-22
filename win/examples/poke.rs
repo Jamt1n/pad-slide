@@ -23,6 +23,8 @@ fn main() {
                 "up" => { mouse(0, 0, 0, MOUSEEVENTF_LEFTUP); }
                 "wheel" => { mouse(0, 0, n(1), MOUSEEVENTF_WHEEL); }
                 "key" => { key(n(1) as u16, KEYBD_EVENT_FLAGS(0)); rest(20); key(n(1) as u16, KEYEVENTF_KEYUP); }
+                "hold" => { key(n(1) as u16, KEYBD_EVENT_FLAGS(0)); }
+                "let" => { key(n(1) as u16, KEYEVENTF_KEYUP); }
                 "wait" => rest(n(1) as u64),
                 "pos" => { let mut p = POINT::default(); let _ = GetCursorPos(&mut p); println!("pointer {} {}, A held {}", p.x, p.y, GetAsyncKeyState(65) < 0) }
                 "screen" => println!("screen {}x{}", GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)),

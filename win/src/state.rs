@@ -4,8 +4,9 @@ use std::collections::VecDeque;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering::SeqCst};
+use std::sync::mpsc::{channel, Sender};
 use std::sync::{Condvar, LazyLock, Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
@@ -60,12 +61,24 @@ impl Settings {
 
 /// Connection and crossing events only, never what is typed.
 pub static RECENT: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
-pub fn log(s: &str) {
+static WRITER: LazyLock<Sender<(String, Option<Sender<()>>)>> = LazyLock::new(|| {
+    let (to, lines) = channel::<(String, Option<Sender<()>>)>();
+    std::thread::spawn(move || for (line, done) in lines { write(&line); if let Some(d) = done { let _ = d.send(()); } });
+    to
+});
+pub fn log(s: &str) { let _ = WRITER.send((remember(s), None)); } // the caller never waits for the disk
+pub fn log_last(s: &str) { let (done, wait) = channel(); let _ = WRITER.send((remember(s), Some(done))); let _ = wait.recv_timeout(Duration::from_secs(1)); }
+
+fn remember(s: &str) -> String {
     let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
     let line = format!("{:02}-{:02} {:02}:{:02}:{:02}.{:03} {s}", t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
     let mut recent = lock(&RECENT);
     if recent.len() >= 120 { recent.pop_front(); }
     recent.push_back(line.clone());
+    line
+}
+
+fn write(line: &str) {
     let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("PadSlide");
     let (_, file) = (std::fs::create_dir_all(&dir), dir.join("padslide.log"));
     let fresh = std::fs::metadata(&file).is_ok_and(|m| m.len() > 1_000_000);

@@ -3,14 +3,16 @@
 use crate::state::*;
 use padslide::engine::Report;
 use std::sync::atomic::Ordering::SeqCst;
+use std::sync::mpsc::channel;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use windows::core::{Error, Result, GUID, HSTRING};
+use windows::core::{Error, Result, RuntimeType, GUID, HSTRING};
 use windows::Devices::Bluetooth::GenericAttributeProfile::*;
 use windows::Devices::Bluetooth::{BluetoothAdapter, BluetoothConnectionStatus, BluetoothError, BluetoothLEDevice};
 use windows::Devices::Radios::RadioState;
-use windows::Foundation::TypedEventHandler;
+use windows::Foundation::{IAsyncOperation, TypedEventHandler};
 use windows::Storage::Streams::{DataReader, DataWriter, IBuffer};
+use windows::Win32::Foundation::ERROR_TIMEOUT;
 use windows::Win32::Media::{timeBeginPeriod, timeEndPeriod};
 use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
 
@@ -44,32 +46,46 @@ pub fn stop() { if let Some(l) = lock(&LINK).take() { let _ = l.provider.StopAdv
 
 /// Offers the service, then follows who is connected.
 fn watch() {
+    let (mut state, mut failed) = (Watch::default(), 0);
     while !QUIT.load(SeqCst) {
-        match check_adapter().and_then(|_| publish()) {
-            Ok(link) => { *lock(&LINK) = Some(link); break }
-            Err(Fail(why)) => { set_status(why); std::thread::sleep(Duration::from_secs(3)) }
+        if lock(&LINK).is_none() {
+            match check_adapter().and_then(|_| publish()) {
+                Ok(link) => *lock(&LINK) = Some(link),
+                Err(Fail(why)) => { set_status(why); std::thread::sleep(Duration::from_secs(3)); continue }
+            }
         }
-    }
-    let (mut device, mut device_id, mut silent) = (None::<BluetoothLEDevice>, String::new(), 0);
-    while !QUIT.load(SeqCst) {
-        if let Err(e) = follow(&mut device, &mut device_id, &mut silent) { log(&format!("link check failed: {e}")) }
+        match state.follow() {
+            Ok(()) => failed = 0,
+            // Once may be chance. After that the link counts as lost, or the keyboard would stay with a tablet that is gone.
+            Err(e) => { failed += 1; if failed >= 2 { set_ready(false); set_status(Fail::from(e).0) } }
+        }
         std::thread::sleep(Duration::from_millis(500));
     }
 }
 
+/// Waits, but not forever: a call to a tablet that has walked away may never come back.
+fn wait<T: RuntimeType + Send + 'static>(op: IAsyncOperation<T>, seconds: u64) -> Result<T> {
+    let (done, result) = channel();
+    op.when(move |r| { let _ = done.send(r); })?;
+    result.recv_timeout(Duration::from_secs(seconds)).unwrap_or_else(|_| { let _ = op.Cancel(); Err(ERROR_TIMEOUT.to_hresult().into()) })
+}
+fn find(id: &str) -> Result<BluetoothLEDevice> { wait(BluetoothLEDevice::FromIdAsync(&HSTRING::from(id))?, 3) }
+
+static ADAPTER: Mutex<String> = Mutex::new(String::new());
 fn check_adapter() -> std::result::Result<(), Fail> {
     let say = |s: &str| Err(Fail(s.into()));
-    let Ok(adapter) = BluetoothAdapter::GetDefaultAsync().and_then(|a| a.join()) else { return say("这台电脑没有蓝牙，或蓝牙驱动没装好") };
-    let radio = adapter.GetRadioAsync().and_then(|r| r.join()).and_then(|r| r.State());
+    let Ok(adapter) = BluetoothAdapter::GetDefaultAsync().and_then(|a| wait(a, 10)) else { return say("这台电脑没有蓝牙，或蓝牙驱动没装好") };
+    let radio = adapter.GetRadioAsync().and_then(|r| wait(r, 10)).and_then(|r| r.State());
     let (le, peripheral) = (adapter.IsLowEnergySupported().unwrap_or(false), adapter.IsPeripheralRoleSupported().unwrap_or(false));
-    log(&format!("adapter: radio {radio:?}, low energy {le}, peripheral role {peripheral}"));
+    let found = format!("adapter: radio {radio:?}, low energy {le}, peripheral role {peripheral}");
+    { let mut last = lock(&ADAPTER); if *last != found { log(&found); *last = found } }
     if radio.is_ok_and(|s| s != RadioState::On) { return say("电脑的蓝牙没有打开，请先打开") }
     if !peripheral { return say("这台电脑的蓝牙适配器不能当键盘鼠标用（不支持低功耗外设模式）。换一个蓝牙 5.0 以上的 USB 适配器再试") }
     Ok(())
 }
 
 fn publish() -> std::result::Result<Link, Fail> {
-    let made = GattServiceProvider::CreateAsync(uuid(0x1812))?.join()?;
+    let made = wait(GattServiceProvider::CreateAsync(uuid(0x1812))?, 10)?;
     ok("无法发布键鼠服务", made.Error()?)?;
     let provider = made.ServiceProvider()?;
     let service = provider.Service()?;
@@ -105,7 +121,7 @@ fn add(service: &GattLocalService, id: u16, props: GattCharacteristicProperties,
     p.SetReadProtectionLevel(level)?;
     p.SetWriteProtectionLevel(level)?;
     if fixed { p.SetStaticValue(&buffer(value)?)? }
-    let made = service.CreateCharacteristicAsync(uuid(id), &p)?.join()?;
+    let made = wait(service.CreateCharacteristicAsync(uuid(id), &p)?, 10)?;
     ok(&format!("无法创建键鼠服务的 {id:#x}"), made.Error()?)?;
     let c = made.Characteristic()?;
     if !fixed {
@@ -133,7 +149,7 @@ fn add(service: &GattLocalService, id: u16, props: GattCharacteristicProperties,
         let d = GattLocalDescriptorParameters::new()?;
         d.SetReadProtectionLevel(level)?;
         d.SetStaticValue(&buffer(&reference)?)?;
-        ok("无法创建报告描述", c.CreateDescriptorAsync(uuid(0x2908), &d)?.join()?.Error()?)?;
+        ok("无法创建报告描述", wait(c.CreateDescriptorAsync(uuid(0x2908), &d)?, 10)?.Error()?)?;
     }
     Ok(c)
 }
@@ -142,42 +158,55 @@ fn clients(c: &GattLocalCharacteristic) -> Result<Vec<(String, GattSubscribedCli
     c.SubscribedClients()?.into_iter().map(|s| Ok((s.Session()?.DeviceId()?.Id()?.to_string_lossy(), s))).collect()
 }
 
-/// Windows keeps listing a device after it walked away, so the link itself is checked too.
-fn follow(device: &mut Option<BluetoothLEDevice>, device_id: &mut String, silent: &mut u32) -> Result<()> {
-    let (keyboard, mouse, provider) = { let l = lock(&LINK); let Some(l) = l.as_ref() else { return Ok(()) }; (l.keyboard.clone(), l.mouse.clone(), l.provider.clone()) };
-    let state = provider.AdvertisementStatus()?;
-    let on = matches!(state, GattServiceProviderAdvertisementStatus::Started | GattServiceProviderAdvertisementStatus::StartedWithoutAllAdvertisementData);
-    *silent = if on { 0 } else { *silent + 1 };
-    if *silent >= 6 { *silent = 0; log(&format!("advertising is {state:?}, starting it again")); advertise(&provider)? }
+#[derive(Default)]
+struct Watch { device: Option<BluetoothLEDevice>, device_id: String, silent: u32, restarts: u32 }
 
-    let typing: Vec<String> = clients(&keyboard)?.into_iter().map(|c| c.0).collect();
-    let both: Vec<String> = clients(&mouse)?.into_iter().map(|c| c.0).filter(|id| typing.contains(id)).collect();
-    let known: Vec<String> = lock(&HOSTS).iter().map(|h| h.0.clone()).collect();
-    if known != both {
-        let named = both.iter().map(|id| (id.clone(), BluetoothLEDevice::FromIdAsync(&HSTRING::from(id)).and_then(|d| d.join()).and_then(|d| d.Name()).map(|n| n.to_string_lossy()).unwrap_or_default())).collect::<Vec<_>>();
-        log(&format!("listening devices: {named:?}"));
-        *lock(&HOSTS) = named;
-        tell_window();
+impl Watch {
+    /// Windows keeps listing a device after it walked away, so the link itself is checked too.
+    fn follow(&mut self) -> Result<()> {
+        let (keyboard, mouse, provider) = { let l = lock(&LINK); let Some(l) = l.as_ref() else { return Ok(()) }; (l.keyboard.clone(), l.mouse.clone(), l.provider.clone()) };
+        let state = provider.AdvertisementStatus()?;
+        let on = matches!(state, GattServiceProviderAdvertisementStatus::Started | GattServiceProviderAdvertisementStatus::StartedWithoutAllAdvertisementData);
+        let trouble = if on { self.restarts = 0; None } else { check_adapter().err().map(|e| e.0) }; // such as Bluetooth turned off meanwhile
+        self.silent = if on || trouble.is_some() { 0 } else { self.silent + 1 };
+        if self.silent >= 6 {
+            self.silent = 0; self.restarts += 1;
+            log(&format!("advertising is {state:?}, starting it again"));
+            if let Err(e) = advertise(&provider) { log(&format!("advertising did not start: {e}")) }
+        }
+        // Last resort, because Android may ask to connect by hand after the service was made anew.
+        if self.restarts >= 5 && !READY.load(SeqCst) { log("making the service anew"); stop(); *self = Watch::default(); return Ok(()) }
+
+        let typing: Vec<String> = clients(&keyboard)?.into_iter().map(|c| c.0).collect();
+        let both: Vec<String> = clients(&mouse)?.into_iter().map(|c| c.0).filter(|id| typing.contains(id)).collect();
+        let known: Vec<String> = lock(&HOSTS).iter().map(|h| h.0.clone()).collect();
+        if known != both {
+            let named = both.iter().map(|id| (id.clone(), find(id).and_then(|d| d.Name()).map(|n| n.to_string_lossy()).unwrap_or_default())).collect::<Vec<_>>();
+            log(&format!("listening devices: {named:?}"));
+            *lock(&HOSTS) = named;
+            tell_window();
+        }
+        // The first device that pairs is the one that gets the keystrokes; the window can pick another.
+        let mut chosen = lock(&SETTINGS).device.clone();
+        if chosen.is_empty() && let Some(first) = both.first() { chosen = first.clone(); let mut s = lock(&SETTINGS); s.device = first.clone(); s.save() }
+        if chosen != self.device_id || (self.device.is_none() && both.contains(&chosen)) {
+            self.device = if chosen.is_empty() { None } else { find(&chosen).ok() };
+            self.device_id = chosen.clone();
+        }
+        let up = trouble.is_none() && self.device.as_ref().is_some_and(|d| d.ConnectionStatus().is_ok_and(|s| s == BluetoothConnectionStatus::Connected));
+        if up && let Some(d) = self.device.as_ref() && let Ok(units) = d.GetConnectionParameters().and_then(|p| p.ConnectionInterval()) { // Windows 11 only
+            let ms = (units as f64 * 1.25).round() as u32;
+            if INTERVAL_MS.swap(ms, SeqCst) != ms { log(&format!("connection interval {ms} ms")) }
+        }
+        set_ready(up && both.contains(&chosen));
+        let pc = std::env::var("COMPUTERNAME").unwrap_or_default();
+        set_status(if READY.load(SeqCst) { "平板已连接".into() }
+            else if let Some(why) = trouble { why }
+            else if !on { "正在启动蓝牙键鼠…".into() }
+            else if chosen.is_empty() { format!("等待平板：在平板的蓝牙设置里点「{pc}」配对") }
+            else { format!("等待平板重新连接。连不上时，在平板的蓝牙设置里点「{pc}」；还不行就取消配对再配一次") });
+        Ok(())
     }
-    // The first device that pairs is the one that gets the keystrokes; the window can pick another.
-    let mut chosen = lock(&SETTINGS).device.clone();
-    if chosen.is_empty() && let Some(first) = both.first() { chosen = first.clone(); let mut s = lock(&SETTINGS); s.device = first.clone(); s.save() }
-    if chosen != *device_id || (device.is_none() && both.contains(&chosen)) {
-        *device = if chosen.is_empty() { None } else { BluetoothLEDevice::FromIdAsync(&HSTRING::from(&chosen)).and_then(|d| d.join()).ok() };
-        *device_id = chosen.clone();
-    }
-    let up = device.as_ref().is_some_and(|d| d.ConnectionStatus().is_ok_and(|s| s == BluetoothConnectionStatus::Connected));
-    if up && let Some(d) = device.as_ref() && let Ok(units) = d.GetConnectionParameters().and_then(|p| p.ConnectionInterval()) { // Windows 11 only
-        let ms = (units as f64 * 1.25).round() as u32;
-        if INTERVAL_MS.swap(ms, SeqCst) != ms { log(&format!("connection interval {ms} ms")) }
-    }
-    set_ready(up && both.contains(&chosen));
-    let pc = std::env::var("COMPUTERNAME").unwrap_or_default();
-    set_status(if READY.load(SeqCst) { "平板已连接".into() }
-        else if !on { "正在启动蓝牙键鼠…".into() }
-        else if chosen.is_empty() { format!("等待平板：在平板的蓝牙设置里点「{pc}」配对") }
-        else { format!("等待平板重新连接。连不上时，在平板的蓝牙设置里点「{pc}」；还不行就取消配对再配一次") });
-    Ok(())
 }
 
 pub fn set_ready(ready: bool) {
@@ -223,5 +252,5 @@ fn notify(r: &Report) -> Result<GattCommunicationStatus> {
     let c = { let l = lock(&LINK); let l = l.as_ref().ok_or_else(Error::empty)?; if r.id == 1 { l.keyboard.clone() } else { l.mouse.clone() } };
     let chosen = lock(&SETTINGS).device.clone();
     let (_, client) = clients(&c)?.into_iter().find(|(id, _)| *id == chosen).ok_or_else(Error::empty)?;
-    c.NotifyValueForSubscribedClientAsync(&buffer(&r.bytes)?, &client)?.join()?.Status()
+    wait(c.NotifyValueForSubscribedClientAsync(&buffer(&r.bytes)?, &client)?, 1)?.Status()
 }

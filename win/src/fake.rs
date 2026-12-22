@@ -9,7 +9,7 @@ pub fn start() {
         lock(&SETTINGS).device = "fake".into();
         READY.store(true, SeqCst);
         lock(&ENGINE).set_available(true);
-        set_status("平板已连接（测试版，没有用蓝牙）");
+        set_status(std::env::var("PADSLIDE_STATUS").unwrap_or("平板已连接（测试版，没有用蓝牙）".into()));
         while !QUIT.load(SeqCst) {
             std::thread::sleep(Duration::from_millis(10));
             let mut out = vec![];
