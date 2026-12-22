@@ -1,0 +1,20 @@
+PadSlide for Mac
+
+Push this Mac's pointer past the edge of the screen to use your tablet with the same mouse and keyboard.
+The tablet needs no app.
+You need macOS 13 or later, and Bluetooth on both devices.
+
+First use
+1. Drag PadSlide into the Applications folder, then open it.
+2. If macOS says that it cannot check the app, open System Settings > Privacy & Security, scroll to the bottom,
+   and click Open Anyway. Apple has not notarized this app, so macOS asks once on each Mac.
+3. Allow Bluetooth and Accessibility when macOS asks.
+4. On the tablet, open the Bluetooth settings and pair with this Mac.
+5. In the Arrange window, choose the tablet and check its resolution. Then drag the grey tablet to where the real
+   one stands. The pointer can cross where the line is orange.
+
+Daily use
+- To go to the tablet, push the pointer firmly against the orange line. To come back, push the other way.
+- The left Command key acts as Ctrl on the tablet, so Command+C and Command+V still copy and paste.
+- If the pointer is stuck, press the left Ctrl key three times. You are back on the Mac.
+- The menu bar icon has the arrangement, the pointer speed, the language, and Open at Login.
