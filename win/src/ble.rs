@@ -11,7 +11,6 @@ use windows::Devices::Bluetooth::{BluetoothAdapter, BluetoothConnectionStatus, B
 use windows::Devices::Radios::RadioState;
 use windows::Foundation::TypedEventHandler;
 use windows::Storage::Streams::{DataReader, DataWriter, IBuffer};
-use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::Media::{timeBeginPeriod, timeEndPeriod};
 use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
 
@@ -27,7 +26,11 @@ const REPORT_MAP: &[u8] = &[
 
 fn uuid(short: u16) -> GUID { GUID::from_u128((short as u128) << 96 | 0x0000_1000_8000_00805f9b34fb) }
 fn buffer(b: &[u8]) -> Result<IBuffer> { let w = DataWriter::new()?; w.WriteBytes(b)?; w.DetachBuffer() }
-fn ok(what: &str, e: BluetoothError) -> Result<()> { if e == BluetoothError::Success { Ok(()) } else { Err(Error::new(E_FAIL, format!("{what}: {e:?}"))) } }
+
+/// What the window shows. A `windows` error cannot carry the text: it passes through the system, which may drop it.
+struct Fail(String);
+impl From<Error> for Fail { fn from(e: Error) -> Self { Fail(format!("蓝牙出错：{} {:#010x}", e.message(), e.code().0)) } }
+fn ok(what: &str, e: BluetoothError) -> std::result::Result<(), Fail> { if e == BluetoothError::Success { Ok(()) } else { Err(Fail(format!("{what}: {e:?}"))) } }
 
 struct Link { provider: GattServiceProvider, keyboard: GattLocalCharacteristic, mouse: GattLocalCharacteristic }
 static LINK: Mutex<Option<Link>> = Mutex::new(None);
@@ -44,7 +47,7 @@ fn watch() {
     while !QUIT.load(SeqCst) {
         match check_adapter().and_then(|_| publish()) {
             Ok(link) => { *lock(&LINK) = Some(link); break }
-            Err(e) => { if !e.message().is_empty() { set_status(e.message()) } std::thread::sleep(Duration::from_secs(3)) }
+            Err(Fail(why)) => { set_status(why); std::thread::sleep(Duration::from_secs(3)) }
         }
     }
     let (mut device, mut device_id, mut silent) = (None::<BluetoothLEDevice>, String::new(), 0);
@@ -54,8 +57,8 @@ fn watch() {
     }
 }
 
-fn check_adapter() -> Result<()> {
-    let say = |s: &str| Err(Error::new(E_FAIL, s));
+fn check_adapter() -> std::result::Result<(), Fail> {
+    let say = |s: &str| Err(Fail(s.into()));
     let Ok(adapter) = BluetoothAdapter::GetDefaultAsync().and_then(|a| a.join()) else { return say("这台电脑没有蓝牙，或蓝牙驱动没装好") };
     let radio = adapter.GetRadioAsync().and_then(|r| r.join()).and_then(|r| r.State());
     let (le, peripheral) = (adapter.IsLowEnergySupported().unwrap_or(false), adapter.IsPeripheralRoleSupported().unwrap_or(false));
@@ -65,7 +68,7 @@ fn check_adapter() -> Result<()> {
     Ok(())
 }
 
-fn publish() -> Result<Link> {
+fn publish() -> std::result::Result<Link, Fail> {
     let made = GattServiceProvider::CreateAsync(uuid(0x1812))?.join()?;
     ok("无法发布键鼠服务", made.Error()?)?;
     let provider = made.ServiceProvider()?;
@@ -96,7 +99,7 @@ fn advertise(p: &GattServiceProvider) -> Result<()> {
 }
 
 /// `reference` is the report ID and type (1 input, 2 output) that Android looks for on each report.
-fn add(service: &GattLocalService, id: u16, props: GattCharacteristicProperties, level: GattProtectionLevel, value: &'static [u8], fixed: bool, reference: Option<[u8; 2]>) -> Result<GattLocalCharacteristic> {
+fn add(service: &GattLocalService, id: u16, props: GattCharacteristicProperties, level: GattProtectionLevel, value: &'static [u8], fixed: bool, reference: Option<[u8; 2]>) -> std::result::Result<GattLocalCharacteristic, Fail> {
     let p = GattLocalCharacteristicParameters::new()?;
     p.SetCharacteristicProperties(props)?;
     p.SetReadProtectionLevel(level)?;

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds ../dist/PadSlide-<version>-windows.exe on a Mac (needs `brew install mingw-w64` and the Rust target
+# Builds ../dist/PadSlide-<version>-windows.zip on a Mac (needs `brew install mingw-w64` and the Rust target
 # x86_64-pc-windows-gnu). First checks that the logic matches the Mac version, using sessions recorded by ../mac.
 set -eu
 cd "$(dirname "$0")"
@@ -16,3 +16,13 @@ PY
 cargo test -q --lib
 export RUSTFLAGS="-C target-feature=+crt-static"
 cargo build -q --release --target x86_64-pc-windows-gnu "$@"
+# With arguments (such as --features fake) this is a test build, which must not be handed out.
+[ $# -eq 0 ] || exit 0
+V=$(sed -n 's/^version = "\(.*\)\.0"$/\1/p' Cargo.toml)
+D=target/PadSlide; mkdir -p "$D"; cp target/x86_64-pc-windows-gnu/release/padslide.exe "$D/PadSlide.exe"; cp 使用说明.txt "$D/"
+Z="../dist/PadSlide-$V-windows.zip"; [ ! -f "$Z" ] || mv "$Z" target/previous.zip
+# Python's zip marks names as UTF-8, so Windows shows the Chinese file name correctly.
+python3 -c 'import sys,zipfile
+z=zipfile.ZipFile(sys.argv[1],"w",zipfile.ZIP_DEFLATED)
+for f in ("PadSlide.exe","使用说明.txt"): z.write("target/PadSlide/"+f,"PadSlide/"+f)' "$Z"
+ls -l "$Z"
