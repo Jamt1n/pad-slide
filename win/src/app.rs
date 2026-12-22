@@ -1,0 +1,358 @@
+//! Tray icon, arrangement window and start-up. Everything here runs on one thread, which also carries the hooks.
+use crate::{ble, capture, state::*};
+use padslide::layout::{self, Rect, PIXELS_PER_POINT};
+use std::cell::{Cell, RefCell};
+use std::sync::atomic::Ordering::SeqCst;
+use windows::core::{w, HSTRING, PCWSTR};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::DataExchange::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Memory::*;
+use windows::Win32::System::Registry::*;
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+const CLASS: PCWSTR = w!("PadSlideWindow");
+const WM_TRAY: u32 = WM_APP + 2;
+const WM_SHOW_AGAIN: u32 = WM_APP + 3; // a second copy was started
+const DEVICES: i32 = 101;
+const WIDTH: i32 = 102;
+const HEIGHT: i32 = 103;
+const TURN: i32 = 104;
+const COPY: i32 = 105;
+const STATUS_LINE: i32 = 106;
+const RUN_KEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
+
+thread_local! {
+    static DISPLAYS: RefCell<Vec<Rect>> = const { RefCell::new(vec![]) }; // the main one first
+    static DRAG: Cell<Option<(Rect, f64, f64)>> = const { Cell::new(None) }; // tile while dragged, and where it was grabbed
+    static SCALE: Cell<f64> = const { Cell::new(1.0) };                     // Windows display scaling (1.5 = 150 %)
+    static TASKBAR: Cell<u32> = const { Cell::new(0) };
+}
+
+pub fn run() {
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let _one = CreateMutexW(None, false, w!("PadSlideRunning"));
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            if let Ok(h) = FindWindowW(CLASS, None) { let _ = AllowSetForegroundWindow(ASFW_ANY); let _ = PostMessageW(Some(h), WM_SHOW_AGAIN, WPARAM(0), LPARAM(0)); }
+            return;
+        }
+        log(&format!("--- started {}", env!("CARGO_PKG_VERSION")));
+        lock(&ENGINE).config.command_is_ctrl = false;
+        let instance: HINSTANCE = GetModuleHandleW(None).unwrap().into();
+        SCALE.set(GetDpiForSystem() as f64 / 96.0);
+        let icon = LoadIconW(Some(instance), PCWSTR(1 as _)).unwrap_or_default();
+        let class = WNDCLASSW { lpfnWndProc: Some(window_proc), hInstance: instance, lpszClassName: CLASS, hIcon: icon, hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), hbrBackground: HBRUSH(GetStockObject(WHITE_BRUSH).0), ..Default::default() };
+        RegisterClassW(&class);
+        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
+        let mut r = RECT { left: 0, top: 0, right: px(640), bottom: px(470) };
+        let _ = AdjustWindowRectExForDpi(&mut r, style, false, WINDOW_EX_STYLE(0), GetDpiForSystem());
+        let (w_, h_) = (r.right - r.left, r.bottom - r.top);
+        let at = ((GetSystemMetrics(SM_CXSCREEN) - w_) / 2, (GetSystemMetrics(SM_CYSCREEN) - h_) / 2);
+        let h = CreateWindowExW(WINDOW_EX_STYLE(0), CLASS, w!("PadSlide 排列"), style, at.0, at.1, w_, h_, None, None, Some(instance), None).expect("window");
+        WINDOW.store(h.0 as isize, SeqCst);
+        controls(h, instance);
+        TASKBAR.set(RegisterWindowMessageW(w!("TaskbarCreated")));
+        tray(h, NIM_ADD);
+        arrange();
+        refresh(h);
+        capture::start(instance);
+        ble::start();
+        if !std::env::args().any(|a| a == "--hidden") { let _ = ShowWindow(h, SW_SHOW); let _ = SetForegroundWindow(h); }
+        let mut m = MSG::default();
+        while GetMessageW(&mut m, None, 0, 0).as_bool() {
+            if !IsDialogMessageW(h, &m).as_bool() { let _ = TranslateMessage(&m); DispatchMessageW(&m); }
+        }
+        capture::leave("quit");
+        capture::stop();
+        std::thread::sleep(std::time::Duration::from_millis(120)); // let the last releases go out
+        QUIT.store(true, SeqCst);
+        ble::stop();
+        tray(h, NIM_DELETE);
+        log("stopped");
+    }
+}
+
+fn px(v: i32) -> i32 { (v as f64 * SCALE.get()).round() as i32 }
+
+// MARK: arrangement
+
+/// Put the tablet at the saved place, or the nearest one that fits the displays present now.
+fn arrange() {
+    unsafe extern "system" fn each(m: HMONITOR, _: HDC, r: *mut RECT, _: LPARAM) -> windows::core::BOOL {
+        let r = unsafe { *r };
+        let d = Rect { x: r.left as f64, y: r.top as f64, w: (r.right - r.left) as f64, h: (r.bottom - r.top) as f64 };
+        let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let main = unsafe { GetMonitorInfoW(m, &mut i) }.as_bool() && i.dwFlags & MONITORINFOF_PRIMARY != 0;
+        DISPLAYS.with_borrow_mut(|v| if main { v.insert(0, d) } else { v.push(d) });
+        true.into()
+    }
+    DISPLAYS.set(vec![]);
+    unsafe { let _ = EnumDisplayMonitors(None, None, Some(each), LPARAM(0)); }
+    let displays = DISPLAYS.with_borrow(|d| d.clone());
+    let Some(main) = displays.first() else { return };
+    let (s, k) = (lock(&SETTINGS), SCALE.get());
+    let (tw, th) = ((s.width / PIXELS_PER_POINT * k).round(), (s.height / PIXELS_PER_POINT * k).round());
+    let (x, y) = s.tile.unwrap_or((main.right(), main.y + (main.h - th) / 2.0));
+    let tile = layout::snap(&Rect { x, y, w: tw, h: th }, &displays);
+    let mut e = lock(&ENGINE);
+    // The engine works in Windows pixels; the feel should not depend on the display scaling.
+    e.config.speed = s.speed / k; e.config.width = s.width; e.config.height = s.height;
+    e.config.push_to_enter = 40.0 * k; e.config.push_to_exit = 60.0 * k; e.config.settle = 0.2;
+    e.arrange(tile, &displays);
+    log(&format!("arranged: {displays:?} scale {k}, tablet {tile:?}, doors {:?}", e.contacts().iter().map(|c| (c.edge, c.lo as i32, c.hi as i32)).collect::<Vec<_>>()));
+}
+
+fn canvas() -> RECT { RECT { left: px(20), top: px(52), right: px(620), bottom: px(362) } }
+
+/// Desktop → window: scale and offset, with room for the tile on every side so the picture does not jump while dragging.
+fn view() -> (f64, f64, f64) {
+    let (t, c) = (lock(&ENGINE).tile(), canvas());
+    DISPLAYS.with_borrow(|d| {
+        let (l, r) = (d.iter().map(|d| d.x).fold(f64::MAX, f64::min) - t.w, d.iter().map(|d| d.right()).fold(f64::MIN, f64::max) + t.w);
+        let (u, b) = (d.iter().map(|d| d.y).fold(f64::MAX, f64::min) - t.h, d.iter().map(|d| d.bottom()).fold(f64::MIN, f64::max) + t.h);
+        let k = ((c.right - c.left) as f64 / (r - l)).min((c.bottom - c.top) as f64 / (b - u));
+        (k, (c.left + c.right) as f64 / 2.0 - k * (l + r) / 2.0, (c.top + c.bottom) as f64 / 2.0 - k * (u + b) / 2.0)
+    })
+}
+
+fn paint(h: HWND) {
+    unsafe {
+        let mut ps = PAINTSTRUCT::default();
+        let screen = BeginPaint(h, &mut ps);
+        let c = canvas();
+        let (dc, (w_, h_)) = (CreateCompatibleDC(Some(screen)), (c.right - c.left, c.bottom - c.top));
+        let bmp = CreateCompatibleBitmap(screen, w_, h_);
+        let old = SelectObject(dc, bmp.into());
+        let _ = SetViewportOrgEx(dc, -c.left, -c.top, None);
+        FillRect(dc, &c, HBRUSH(GetStockObject(WHITE_BRUSH).0));
+        SetBkMode(dc, TRANSPARENT);
+        let font = font();
+        SelectObject(dc, font.into());
+        let (k, ox, oy) = view();
+        let map = |r: &Rect| RECT { left: (ox + k * r.x) as i32, top: (oy + k * r.y) as i32, right: (ox + k * r.right()) as i32, bottom: (oy + k * r.bottom()) as i32 };
+        let block = |r: RECT, fill: u32, text: &str| {
+            let (b, p) = (CreateSolidBrush(COLORREF(fill)), CreatePen(PS_SOLID, 1, COLORREF(0x00808080)));
+            let keep = (SelectObject(dc, b.into()), SelectObject(dc, p.into()));
+            let _ = RoundRect(dc, r.left + 1, r.top + 1, r.right - 1, r.bottom - 1, px(8), px(8));
+            SelectObject(dc, keep.0); SelectObject(dc, keep.1);
+            let _ = DeleteObject(b.into()); let _ = DeleteObject(p.into());
+            let mut inner = RECT { left: r.left + px(4), right: r.right - px(4), ..r };
+            DrawTextW(dc, &mut text.encode_utf16().collect::<Vec<_>>(), &mut inner, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        };
+        let displays = DISPLAYS.with_borrow(|d| d.clone());
+        for (i, d) in displays.iter().enumerate() {
+            block(map(d), 0x00FFE3CE, &format!("{} {}×{}", if i == 0 { "主显示器".into() } else { format!("显示器 {}", i + 1) }, d.w, d.h));
+        }
+        let tile = DRAG.get().map(|d| d.0).unwrap_or_else(|| lock(&ENGINE).tile());
+        block(map(&tile), if DRAG.get().is_some() { 0x00B0B0B0 } else { 0x00D0D0D0 }, &device_name());
+        let orange = CreateSolidBrush(COLORREF(0x00218CFF));
+        for c in layout::contacts(&tile, &displays) {
+            let (at, half) = (c.edge.position(&c.display), px(2));
+            let r = if c.edge.vertical() { map(&Rect { x: at, y: c.lo, w: 0.0, h: c.hi - c.lo }) } else { map(&Rect { x: c.lo, y: at, w: c.hi - c.lo, h: 0.0 }) };
+            FillRect(dc, &if c.edge.vertical() { RECT { left: r.left - half, right: r.left + half, ..r } } else { RECT { top: r.top - half, bottom: r.top + half, ..r } }, orange);
+        }
+        let _ = BitBlt(screen, c.left, c.top, w_, h_, Some(dc), c.left, c.top, SRCCOPY);
+        SelectObject(dc, old);
+        for o in [orange.into(), HGDIOBJ::from(bmp), font.into()] { let _ = DeleteObject(o); }
+        let _ = DeleteDC(dc);
+        let _ = EndPaint(h, &ps);
+    }
+}
+
+fn device_name() -> String {
+    let id = lock(&SETTINGS).device.clone();
+    lock(&HOSTS).iter().find(|h| h.0 == id).map(|h| h.1.clone()).filter(|n| !n.is_empty()).unwrap_or("平板".into())
+}
+
+fn mouse(h: HWND, m: u32, at: LPARAM) {
+    let (x, y) = ((at.0 & 0xFFFF) as i16 as f64, (at.0 >> 16 & 0xFFFF) as i16 as f64);
+    let (k, ox, oy) = view();
+    let (x, y) = ((x - ox) / k, (y - oy) / k);
+    match (m, DRAG.get()) {
+        (WM_LBUTTONDOWN, _) => {
+            let t = lock(&ENGINE).tile();
+            if x >= t.x && x < t.right() && y >= t.y && y < t.bottom() { DRAG.set(Some((t, x - t.x, y - t.y))); unsafe { SetCapture(h); } }
+        }
+        (WM_MOUSEMOVE, Some((t, gx, gy))) => {
+            let t = DISPLAYS.with_borrow(|d| layout::snap(&Rect { x: (x - gx).round(), y: (y - gy).round(), ..t }, d));
+            DRAG.set(Some((t, gx, gy)));
+        }
+        (WM_LBUTTONUP, Some((t, ..))) => {
+            DRAG.set(None);
+            { let mut s = lock(&SETTINGS); s.tile = Some((t.x, t.y)); s.save() }
+            unsafe { let _ = ReleaseCapture(); }
+            arrange();
+        }
+        _ => return,
+    }
+    unsafe { let _ = InvalidateRect(Some(h), Some(&canvas()), false); }
+}
+
+// MARK: window
+
+fn font() -> HFONT { unsafe { CreateFontW(-px(13), 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, w!("Microsoft YaHei UI")) } }
+
+fn controls(h: HWND, instance: HINSTANCE) {
+    let font = font(); // kept as long as the program runs
+    let make = |class: PCWSTR, text: &str, style: u32, (x, y, w_, h_): (i32, i32, i32, i32), id: i32| unsafe {
+        let c = CreateWindowExW(if class == w!("EDIT") { WS_EX_CLIENTEDGE } else { WINDOW_EX_STYLE(0) }, class, &HSTRING::from(text), WS_CHILD | WS_VISIBLE | WINDOW_STYLE(style), px(x), px(y), px(w_), px(h_), Some(h), Some(HMENU(id as isize as _)), Some(instance), None);
+        if let Ok(c) = c { SendMessageW(c, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1))); }
+    };
+    let tab = WS_TABSTOP.0;
+    make(w!("STATIC"), "把灰色的平板拖到它实际摆放的位置。橙色的线是鼠标能滑过去的地方。", 0, (20, 18, 600, 22), 0);
+    make(w!("STATIC"), "平板", 0, (20, 382, 34, 22), 0);
+    make(w!("COMBOBOX"), "", tab | CBS_DROPDOWNLIST as u32 | WS_VSCROLL.0, (56, 378, 200, 200), DEVICES);
+    make(w!("STATIC"), "分辨率", 0, (270, 382, 46, 22), 0);
+    make(w!("EDIT"), "", tab | (ES_NUMBER | ES_RIGHT) as u32, (320, 379, 58, 25), WIDTH);
+    make(w!("STATIC"), "×", 0, (384, 382, 14, 22), 0);
+    make(w!("EDIT"), "", tab | (ES_NUMBER | ES_RIGHT) as u32, (400, 379, 58, 25), HEIGHT);
+    make(w!("BUTTON"), "横竖对调", tab, (470, 377, 84, 29), TURN);
+    make(w!("STATIC"), "", 0, (20, 420, 480, 40), STATUS_LINE);
+    make(w!("BUTTON"), "复制诊断信息", tab, (506, 424, 114, 29), COPY);
+}
+
+fn item(h: HWND, id: i32) -> HWND { unsafe { GetDlgItem(Some(h), id).unwrap_or_default() } }
+fn number(h: HWND, id: i32) -> f64 { unsafe { GetDlgItemInt(h, id, None, false) as f64 } }
+
+/// Show the current state in the window and the tray.
+fn refresh(h: HWND) {
+    let status = lock(&STATUS).clone();
+    let (hosts, device, width, height) = { let s = lock(&SETTINGS); (lock(&HOSTS).clone(), s.device.clone(), s.width, s.height) };
+    unsafe {
+        let _ = SetDlgItemTextW(h, STATUS_LINE, &HSTRING::from(if ENABLED.load(SeqCst) { status } else { "已暂停".into() }));
+        let list = item(h, DEVICES);
+        SendMessageW(list, CB_RESETCONTENT, None, None);
+        for (_, name) in &hosts { SendMessageW(list, CB_ADDSTRING, None, Some(LPARAM(HSTRING::from(if name.is_empty() { "未命名设备" } else { name }).as_ptr() as isize))); }
+        if hosts.is_empty() { SendMessageW(list, CB_ADDSTRING, None, Some(LPARAM(w!("还没有连接").as_ptr() as isize))); }
+        SendMessageW(list, CB_SETCURSEL, Some(WPARAM(hosts.iter().position(|x| x.0 == device).unwrap_or(if hosts.is_empty() { 0 } else { usize::MAX }))), None);
+        for (id, v) in [(WIDTH, width), (HEIGHT, height)] { if number(h, id) != v { let _ = SetDlgItemInt(h, id, v as u32, false); } }
+        let _ = InvalidateRect(Some(h), Some(&canvas()), false);
+    }
+    tray(h, NIM_MODIFY);
+}
+
+fn resize(h: HWND, width: f64, height: f64) {
+    let (a, b) = { let s = lock(&SETTINGS); (s.width, s.height) };
+    if (width, height) != (a, b) && (320.0..=10000.0).contains(&width) && (320.0..=10000.0).contains(&height) {
+        capture::leave("size changed");
+        { let mut s = lock(&SETTINGS); s.width = width; s.height = height; s.save() }
+        arrange();
+    }
+    refresh(h);
+}
+
+unsafe extern "system" fn window_proc(h: HWND, m: u32, a: WPARAM, b: LPARAM) -> LRESULT {
+    unsafe {
+        match m {
+            WM_PAINT => paint(h),
+            WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP => mouse(h, m, b),
+            WM_CTLCOLORSTATIC => return LRESULT(GetStockObject(WHITE_BRUSH).0 as isize),
+            WM_COMMAND => match ((a.0 & 0xFFFF) as i32, (a.0 >> 16) as u32) {
+                (DEVICES, CBN_SELCHANGE) => {
+                    let i = SendMessageW(item(h, DEVICES), CB_GETCURSEL, None, None).0;
+                    let id = lock(&HOSTS).get(i as usize).map(|x| x.0.clone());
+                    if let Some(id) = id { capture::leave("another tablet"); let mut s = lock(&SETTINGS); s.device = id; s.save() }
+                }
+                (WIDTH | HEIGHT, EN_KILLFOCUS) => resize(h, number(h, WIDTH), number(h, HEIGHT)),
+                (TURN, BN_CLICKED) => resize(h, number(h, HEIGHT), number(h, WIDTH)),
+                (COPY, BN_CLICKED) => copy(h),
+                _ => {}
+            },
+            WM_STATE => { capture::settle(); refresh(h) } // the link may have dropped while on the tablet
+            WM_DISPLAYCHANGE => { capture::leave("displays changed"); arrange(); refresh(h) }
+            WM_POWERBROADCAST if a.0 as u32 == PBT_APMSUSPEND => capture::leave("sleep"),
+            WM_TRAY => match (b.0 & 0xFFFF) as u32 { WM_LBUTTONUP => show(h), WM_RBUTTONUP => menu(h), _ => {} },
+            WM_SHOW_AGAIN => show(h),
+            WM_CLOSE => { let _ = ShowWindow(h, SW_HIDE); } // stays in the tray: stopping the service makes Android need a manual reconnect
+            WM_ENDSESSION if a.0 != 0 => { capture::leave("sign-out"); std::thread::sleep(std::time::Duration::from_millis(80)) }
+            WM_DESTROY => PostQuitMessage(0),
+            _ if m == TASKBAR.get() && m != 0 => tray(h, NIM_ADD),
+            _ => return DefWindowProcW(h, m, a, b),
+        }
+    }
+    LRESULT(0)
+}
+
+fn show(h: HWND) { arrange(); refresh(h); unsafe { let _ = ShowWindow(h, SW_SHOWNORMAL); let _ = SetForegroundWindow(h); } }
+
+// MARK: tray
+
+fn tray(h: HWND, what: NOTIFY_ICON_MESSAGE) {
+    unsafe {
+        let instance: HINSTANCE = GetModuleHandleW(None).unwrap().into();
+        let mut d = NOTIFYICONDATAW { cbSize: size_of::<NOTIFYICONDATAW>() as u32, hWnd: h, uID: 1, uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP, uCallbackMessage: WM_TRAY, hIcon: LoadIconW(Some(instance), PCWSTR(1 as _)).unwrap_or_default(), ..Default::default() };
+        for (to, c) in d.szTip.iter_mut().take(120).zip(format!("PadSlide：{}", lock(&STATUS)).encode_utf16()) { *to = c }
+        let _ = Shell_NotifyIconW(what, &d);
+    }
+}
+
+fn menu(h: HWND) {
+    unsafe {
+        let Ok(m) = CreatePopupMenu() else { return };
+        let add = |id: usize, text: &str, on: bool, live: bool| { let _ = AppendMenuW(m, MF_STRING | if on { MF_CHECKED } else { MF_UNCHECKED } | if live { MF_ENABLED } else { MF_GRAYED }, id, &HSTRING::from(text)); };
+        let line = || { let _ = AppendMenuW(m, MF_SEPARATOR, 0, None); };
+        let speed = lock(&SETTINGS).speed;
+        let status = lock(&STATUS).clone();
+        add(0, &status, false, false); line();
+        add(1, "启用滑屏", ENABLED.load(SeqCst), true);
+        add(2, "排列…", false, true); line();
+        for (i, (name, v)) in SPEEDS.iter().enumerate() { add(10 + i, &format!("指针速度：{name}"), speed == *v, true) }
+        line();
+        add(3, "开机启动", starts_at_login(), true);
+        add(0, "卡住时：连按三下左 Ctrl 回到电脑", false, false);
+        add(4, "退出", false, true);
+        let mut p = POINT::default();
+        let _ = GetCursorPos(&mut p);
+        let _ = SetForegroundWindow(h); // or the menu would not close when clicking elsewhere
+        let picked = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, None, h, None).0 as usize;
+        let _ = DestroyMenu(m);
+        match picked {
+            1 => { let on = !ENABLED.fetch_xor(true, SeqCst); lock(&ENGINE).set_available(on && READY.load(SeqCst)); capture::settle(); refresh(h) }
+            2 => show(h),
+            3 => set_login(!starts_at_login()),
+            4 => { let _ = DestroyWindow(h); }
+            10..=12 => { { let mut s = lock(&SETTINGS); s.speed = SPEEDS[picked - 10].1; s.save() } arrange() }
+            _ => {}
+        }
+    }
+}
+const SPEEDS: [(&str, f64); 3] = [("慢", 1.6), ("中", 2.25), ("快", 3.0)];
+
+fn starts_at_login() -> bool { unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, w!("PadSlide"), RRF_RT_REG_SZ, None, None, None) == ERROR_SUCCESS } }
+fn set_login(on: bool) {
+    let r = unsafe {
+        if !on { RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, w!("PadSlide")) } else {
+            let line: Vec<u16> = format!("\"{}\" --hidden\0", std::env::current_exe().unwrap_or_default().display()).encode_utf16().collect();
+            RegSetKeyValueW(HKEY_CURRENT_USER, RUN_KEY, w!("PadSlide"), REG_SZ.0, Some(line.as_ptr() as _), (line.len() * 2) as u32)
+        }
+    };
+    log(&format!("start at login {on}: {r:?}"));
+}
+
+/// Everything needed to see from afar why it does not work. Goes to the clipboard only.
+fn copy(h: HWND) {
+    let read = |key: PCWSTR, name: PCWSTR| { let (mut b, mut n) = ([0u16; 64], 128u32); let r = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, key, name, RRF_RT_REG_SZ, None, Some(b.as_mut_ptr() as _), Some(&mut n)) }; if r == ERROR_SUCCESS { String::from_utf16_lossy(&b[..(n as usize / 2).saturating_sub(1)]) } else { "?".into() } };
+    let build = read(w!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"), w!("CurrentBuildNumber"));
+    let (mut v, mut n) = (1u32, 4u32);
+    let blocked = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, w!(r"SOFTWARE\Policies\Microsoft\Bluetooth"), w!("AllowAdvertising"), RRF_RT_REG_DWORD, None, Some(&mut v as *mut _ as _), Some(&mut n)) } == ERROR_SUCCESS && v == 0;
+    let lines: Vec<String> = lock(&RECENT).iter().cloned().collect();
+    let text = format!("PadSlide {} · Windows build {build} · 公司策略禁止蓝牙广播：{}\r\n状态：{}\r\n{}\r\n", env!("CARGO_PKG_VERSION"), if blocked { "是" } else { "否" }, lock(&STATUS), lines.join("\r\n"));
+    let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    unsafe {
+        if OpenClipboard(Some(h)).is_err() { return }
+        let _ = EmptyClipboard();
+        if let Ok(g) = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2) {
+            let p = GlobalLock(g) as *mut u16;
+            if !p.is_null() { std::ptr::copy_nonoverlapping(wide.as_ptr(), p, wide.len()); let _ = GlobalUnlock(g); let _ = SetClipboardData(13, Some(HANDLE(g.0))); }
+        }
+        let _ = CloseClipboard();
+        let _ = SetDlgItemTextW(h, STATUS_LINE, w!("诊断信息已复制，可以直接粘贴发出来"));
+    }
+}
+

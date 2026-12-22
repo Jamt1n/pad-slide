@@ -28,7 +28,7 @@ final class ArrangeView: NSView {
         box(tile.applying(t), fill: grab == nil ? .systemGray.withAlphaComponent(0.55) : .systemGray, text: tileName, bar: false)
         for c in Layout.contacts(tile, displays) {
             let p = c.edge.position(in: c.display), (a, b) = c.edge.vertical ? (CGPoint(x: p, y: c.lo), CGPoint(x: p, y: c.hi)) : (CGPoint(x: c.lo, y: p), CGPoint(x: c.hi, y: p))
-            let line = NSBezierPath(); line.move(to: a.applying(t)); line.line(to: b.applying(t)); line.lineWidth = 4; line.lineCapStyle = .round
+            let line = NSBezierPath(); line.move(to: a.applying(t)); line.line(to: b.applying(t)); line.lineWidth = 4
             NSColor.systemOrange.setStroke(); line.stroke()
         }
     }
@@ -45,7 +45,7 @@ final class ArrangeView: NSView {
     override func mouseDown(with e: NSEvent) { let p = desktop(e); if tile.contains(p) { grab = CGPoint(x: p.x - tile.minX, y: p.y - tile.minY); needsDisplay = true } }
     override func mouseDragged(with e: NSEvent) {
         guard let grab else { return }
-        let p = desktop(e); tile = Layout.snap(CGRect(x: p.x - grab.x, y: p.y - grab.y, width: tile.width, height: tile.height), displays)
+        let p = desktop(e); tile = Layout.snap(CGRect(x: (p.x - grab.x).rounded(), y: (p.y - grab.y).rounded(), width: tile.width, height: tile.height), displays)
     }
     override func mouseUp(with _: NSEvent) { if grab != nil { grab = nil; needsDisplay = true; moved?(tile) } }
 
@@ -81,7 +81,7 @@ final class ArrangeWindow: NSObject, NSTextFieldDelegate {
     }
 
     var visible: Bool { window.isVisible }
-    func show() { NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil) }
+    func show() { NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil); window.makeFirstResponder(nil) }
     func update(names: [String], device: String, width w: Double, height h: Double, status text: String) {
         if devices.itemTitles != names { devices.removeAllItems(); names.forEach { devices.menu!.addItem(NSMenuItem(title: $0, action: nil, keyEquivalent: "")) } }
         if devices.titleOfSelectedItem != device { devices.selectItem(withTitle: device) }
