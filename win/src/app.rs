@@ -1,6 +1,7 @@
 //! Tray icon, arrangement window and start-up. Everything here runs on one thread.
 use crate::{ble, capture, state::*};
 use padslide::layout::{self, Rect, PIXELS_PER_POINT};
+use padslide::words::{self, Language, Text};
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::Ordering::SeqCst;
 use windows::core::{w, HSTRING, PCWSTR};
@@ -25,6 +26,9 @@ const HEIGHT: i32 = 103;
 const TURN: i32 = 104;
 const COPY: i32 = 105;
 const STATUS_LINE: i32 = 106;
+const HINT: i32 = 107;
+const TABLET_LABEL: i32 = 108;
+const RESOLUTION_LABEL: i32 = 109;
 const RUN_KEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
 
 thread_local! {
@@ -57,9 +61,10 @@ pub fn run() {
         let _ = AdjustWindowRectExForDpi(&mut r, style, false, WINDOW_EX_STYLE(0), GetDpiForSystem());
         let (w_, h_) = (r.right - r.left, r.bottom - r.top);
         let at = ((GetSystemMetrics(SM_CXSCREEN) - w_) / 2, (GetSystemMetrics(SM_CYSCREEN) - h_) / 2);
-        let h = CreateWindowExW(WINDOW_EX_STYLE(0), CLASS, w!("PadSlide 排列"), style, at.0, at.1, w_, h_, None, None, Some(instance), None).expect("window");
+        let h = CreateWindowExW(WINDOW_EX_STYLE(0), CLASS, w!("PadSlide"), style, at.0, at.1, w_, h_, None, None, Some(instance), None).expect("window");
         WINDOW.store(h.0 as isize, SeqCst);
         controls(h, instance);
+        label(h);
         TASKBAR.set(RegisterWindowMessageW(w!("TaskbarCreated")));
         tray(h, NIM_ADD);
         arrange();
@@ -148,10 +153,8 @@ fn paint(h: HWND) {
             let mut inner = RECT { left: r.left + px(4), right: r.right - px(4), ..r };
             DrawTextW(dc, &mut text.encode_utf16().collect::<Vec<_>>(), &mut inner, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         };
-        let displays = DISPLAYS.with_borrow(|d| d.clone());
-        for (i, d) in displays.iter().enumerate() {
-            block(map(d), 0x00FFE3CE, &format!("{} {}×{}", if i == 0 { "主显示器".into() } else { format!("显示器 {}", i + 1) }, d.w, d.h));
-        }
+        let (displays, language) = (DISPLAYS.with_borrow(|d| d.clone()), language());
+        for (i, d) in displays.iter().enumerate() { block(map(d), 0x00FFE3CE, words::display(i + 1, d.w, d.h).get(language)); }
         let tile = DRAG.get().map(|d| d.0).unwrap_or_else(|| lock(&ENGINE).tile());
         block(map(&tile), if DRAG.get().is_some() { 0x00B0B0B0 } else { 0x00D0D0D0 }, &device_name());
         let orange = CreateSolidBrush(COLORREF(0x00218CFF));
@@ -168,9 +171,11 @@ fn paint(h: HWND) {
     }
 }
 
+fn language() -> Language { lock(&SETTINGS).language }
+
 fn device_name() -> String {
-    let id = lock(&SETTINGS).device.clone();
-    lock(&HOSTS).iter().find(|h| h.0 == id).map(|h| h.1.clone()).filter(|n| !n.is_empty()).unwrap_or("平板".into())
+    let (id, language) = { let s = lock(&SETTINGS); (s.device.clone(), s.language) };
+    lock(&HOSTS).iter().find(|h| h.0 == id).map(|h| h.1.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| words::TABLET.get(language).into())
 }
 
 fn mouse(h: HWND, m: u32, at: LPARAM) {
@@ -208,16 +213,24 @@ fn controls(h: HWND, instance: HINSTANCE) {
         if let Ok(c) = c { SendMessageW(c, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1))); }
     };
     let tab = WS_TABSTOP.0;
-    make(w!("STATIC"), "把灰色的平板拖到它实际摆放的位置。橙色的线是鼠标能滑过去的地方。", 0, (20, 18, 600, 22), 0);
-    make(w!("STATIC"), "平板", 0, (20, 382, 34, 22), 0);
-    make(w!("COMBOBOX"), "", tab | CBS_DROPDOWNLIST as u32 | WS_VSCROLL.0, (56, 378, 200, 200), DEVICES);
-    make(w!("STATIC"), "分辨率", 0, (270, 382, 46, 22), 0);
-    make(w!("EDIT"), "", tab | (ES_NUMBER | ES_RIGHT) as u32, (320, 379, 58, 25), WIDTH);
-    make(w!("STATIC"), "×", 0, (384, 382, 14, 22), 0);
-    make(w!("EDIT"), "", tab | (ES_NUMBER | ES_RIGHT) as u32, (400, 379, 58, 25), HEIGHT);
-    make(w!("BUTTON"), "横竖对调", tab, (470, 377, 84, 29), TURN);
-    make(w!("STATIC"), "", 0, (20, 412, 480, 56), STATUS_LINE);
-    make(w!("BUTTON"), "复制诊断信息", tab, (506, 424, 114, 29), COPY);
+    make(w!("STATIC"), "", 0, (20, 14, 600, 36), HINT);
+    make(w!("STATIC"), "", 0, (20, 382, 46, 22), TABLET_LABEL);
+    make(w!("COMBOBOX"), "", tab | CBS_DROPDOWNLIST as u32 | WS_VSCROLL.0, (70, 378, 200, 200), DEVICES);
+    make(w!("STATIC"), "", 0, (286, 382, 82, 22), RESOLUTION_LABEL);
+    make(w!("EDIT"), "", tab | (ES_NUMBER | ES_RIGHT) as u32, (372, 379, 58, 25), WIDTH);
+    make(w!("STATIC"), "×", 0, (436, 382, 14, 22), 0);
+    make(w!("EDIT"), "", tab | (ES_NUMBER | ES_RIGHT) as u32, (452, 379, 58, 25), HEIGHT);
+    make(w!("BUTTON"), "", tab, (524, 377, 96, 29), TURN);
+    make(w!("STATIC"), "", 0, (20, 412, 450, 56), STATUS_LINE);
+    make(w!("BUTTON"), "", tab, (480, 424, 140, 29), COPY);
+}
+
+/// The texts that change only with the language.
+fn label(h: HWND) {
+    let l = language();
+    let set = |c: HWND, text: Text| unsafe { let _ = SetWindowTextW(c, &HSTRING::from(text.get(l))); };
+    set(h, words::TITLE);
+    for (id, text) in [(HINT, words::HINT), (TABLET_LABEL, words::TABLET), (RESOLUTION_LABEL, words::RESOLUTION), (TURN, words::ROTATE), (COPY, words::COPY)] { set(item(h, id), text) }
 }
 
 fn item(h: HWND, id: i32) -> HWND { unsafe { GetDlgItem(Some(h), id).unwrap_or_default() } }
@@ -226,14 +239,15 @@ fn number(h: HWND, id: i32) -> f64 { unsafe { GetDlgItemInt(h, id, None, false) 
 /// Show the current state in the window and the tray.
 fn refresh(h: HWND) {
     let status = lock(&STATUS).clone();
-    let (hosts, device, width, height) = { let s = lock(&SETTINGS); (lock(&HOSTS).clone(), s.device.clone(), s.width, s.height) };
+    let (hosts, device, width, height, l) = { let s = lock(&SETTINGS); (lock(&HOSTS).clone(), s.device.clone(), s.width, s.height, s.language) };
     unsafe {
-        let _ = SetDlgItemTextW(h, STATUS_LINE, &HSTRING::from(if ENABLED.load(SeqCst) { status } else { "已暂停".into() }));
+        let _ = SetDlgItemTextW(h, STATUS_LINE, &HSTRING::from(if ENABLED.load(SeqCst) { status } else { words::PAUSED }.get(l)));
         let list = item(h, DEVICES);
         if SendMessageW(list, CB_GETDROPPEDSTATE, None, None).0 == 0 { // not while the user is choosing
             SendMessageW(list, CB_RESETCONTENT, None, None);
-            for (_, name) in &hosts { SendMessageW(list, CB_ADDSTRING, None, Some(LPARAM(HSTRING::from(if name.is_empty() { "未命名设备" } else { name }).as_ptr() as isize))); }
-            if hosts.is_empty() { SendMessageW(list, CB_ADDSTRING, None, Some(LPARAM(w!("还没有连接").as_ptr() as isize))); }
+            let unnamed = words::UNNAMED;
+            for (_, name) in &hosts { SendMessageW(list, CB_ADDSTRING, None, Some(LPARAM(HSTRING::from(if name.is_empty() { unnamed.get(l) } else { name }).as_ptr() as isize))); }
+            if hosts.is_empty() { SendMessageW(list, CB_ADDSTRING, None, Some(LPARAM(HSTRING::from(words::NO_DEVICES.get(l)).as_ptr() as isize))); }
             SendMessageW(list, CB_SETCURSEL, Some(WPARAM(hosts.iter().position(|x| x.0 == device).unwrap_or(if hosts.is_empty() { 0 } else { usize::MAX }))), None);
         }
         for (id, v) in [(WIDTH, width), (HEIGHT, height)] { if number(h, id) != v && GetFocus() != item(h, id) { let _ = SetDlgItemInt(h, id, v as u32, false); } }
@@ -292,7 +306,10 @@ fn tray(h: HWND, what: NOTIFY_ICON_MESSAGE) {
     unsafe {
         let instance: HINSTANCE = GetModuleHandleW(None).unwrap().into();
         let mut d = NOTIFYICONDATAW { cbSize: size_of::<NOTIFYICONDATAW>() as u32, hWnd: h, uID: 1, uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP, uCallbackMessage: WM_TRAY, hIcon: LoadIconW(Some(instance), PCWSTR(1 as _)).unwrap_or_default(), ..Default::default() };
-        for (to, c) in d.szTip.iter_mut().take(120).zip(format!("PadSlide：{}", lock(&STATUS)).encode_utf16()) { *to = c }
+        let l = language();
+        let mut tip: Vec<u16> = format!("PadSlide: {}", lock(&STATUS).get(l)).encode_utf16().take(120).collect();
+        if tip.last().is_some_and(|c| (0xD800..0xDC00).contains(c)) { tip.pop(); } // never half a character
+        d.szTip[..tip.len()].copy_from_slice(&tip);
         let _ = Shell_NotifyIconW(what, &d);
     }
 }
@@ -302,16 +319,20 @@ fn menu(h: HWND) {
         let Ok(m) = CreatePopupMenu() else { return };
         let add = |id: usize, text: &str, on: bool, live: bool| { let _ = AppendMenuW(m, MF_STRING | if on { MF_CHECKED } else { MF_UNCHECKED } | if live { MF_ENABLED } else { MF_GRAYED }, id, &HSTRING::from(text)); };
         let line = || { let _ = AppendMenuW(m, MF_SEPARATOR, 0, None); };
-        let speed = lock(&SETTINGS).speed;
+        let (speed, l) = { let s = lock(&SETTINGS); (s.speed, s.language) };
         let status = lock(&STATUS).clone();
-        add(0, &status, false, false); line();
-        add(1, "启用滑屏", ENABLED.load(SeqCst), true);
-        add(2, "排列…", false, true); line();
-        for (i, (name, v)) in SPEEDS.iter().enumerate() { add(10 + i, &format!("指针速度：{name}"), speed == *v, true) }
+        add(0, status.get(l), false, false); line();
+        add(1, words::ENABLE.get(l), ENABLED.load(SeqCst), true);
+        add(2, words::ARRANGE.get(l), false, true); line();
+        for (i, (name, v)) in SPEEDS.iter().enumerate() { add(10 + i, words::pointer_speed(name).get(l), speed == *v, true) }
         line();
-        add(3, "开机启动", starts_at_login(), true);
-        add(0, "卡住时：连按三下左 Ctrl 回到电脑", false, false);
-        add(4, "退出", false, true);
+        if let Ok(sub) = CreatePopupMenu() {
+            for (i, x) in Language::ALL.into_iter().enumerate() { let _ = AppendMenuW(sub, MF_STRING | if x == l { MF_CHECKED } else { MF_UNCHECKED }, 20 + i, &HSTRING::from(x.name())); }
+            let _ = AppendMenuW(m, MF_POPUP, sub.0 as usize, &HSTRING::from(words::LANGUAGE.get(l))); // destroyed with the menu
+        }
+        add(3, words::START_WITH_WINDOWS.get(l), starts_at_login(), true);
+        add(0, words::STUCK.get(l), false, false);
+        add(4, words::QUIT.get(l), false, true);
         let mut p = POINT::default();
         let _ = GetCursorPos(&mut p);
         let _ = SetForegroundWindow(h); // or the menu would not close when clicking elsewhere
@@ -323,11 +344,12 @@ fn menu(h: HWND) {
             3 => set_login(!starts_at_login()),
             4 => { let _ = DestroyWindow(h); }
             10..=12 => { { let mut s = lock(&SETTINGS); s.speed = SPEEDS[picked - 10].1; s.save() } arrange() }
+            20..=21 => { { let mut s = lock(&SETTINGS); s.language = Language::ALL[picked - 20]; s.save() } label(h); refresh(h) }
             _ => {}
         }
     }
 }
-const SPEEDS: [(&str, f64); 3] = [("慢", 1.6), ("中", 2.25), ("快", 3.0)];
+const SPEEDS: [(Text, f64); 3] = [(words::SLOW, 1.6), (words::MEDIUM, 2.25), (words::FAST, 3.0)];
 
 fn starts_at_login() -> bool { unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, w!("PadSlide"), RRF_RT_REG_SZ, None, None, None) == ERROR_SUCCESS } }
 fn set_login(on: bool) {
@@ -347,7 +369,7 @@ fn copy(h: HWND) {
     let (mut v, mut n) = (1u32, 4u32);
     let blocked = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, w!(r"SOFTWARE\Policies\Microsoft\Bluetooth"), w!("AllowAdvertising"), RRF_RT_REG_DWORD, None, Some(&mut v as *mut _ as _), Some(&mut n)) } == ERROR_SUCCESS && v == 0;
     let lines: Vec<String> = lock(&RECENT).iter().cloned().collect();
-    let text = format!("PadSlide {} · Windows build {build} · 公司策略禁止蓝牙广播：{}\r\n状态：{}\r\n{}\r\n", env!("CARGO_PKG_VERSION"), if blocked { "是" } else { "否" }, lock(&STATUS), lines.join("\r\n"));
+    let text = format!("PadSlide {} · Windows build {build} · Bluetooth advertising blocked by policy: {}\r\nStatus: {}\r\n{}\r\n", env!("CARGO_PKG_VERSION"), if blocked { "yes" } else { "no" }, lock(&STATUS).en, lines.join("\r\n"));
     let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
     unsafe {
         if OpenClipboard(Some(h)).is_err() { return }
@@ -357,7 +379,7 @@ fn copy(h: HWND) {
             if !p.is_null() { std::ptr::copy_nonoverlapping(wide.as_ptr(), p, wide.len()); let _ = GlobalUnlock(g); let _ = SetClipboardData(13, Some(HANDLE(g.0))); }
         }
         let _ = CloseClipboard();
-        let _ = SetDlgItemTextW(h, STATUS_LINE, w!("诊断信息已复制，可以直接粘贴发出来"));
+        let _ = SetDlgItemTextW(h, STATUS_LINE, &HSTRING::from(words::COPIED.get(language())));
     }
 }
 

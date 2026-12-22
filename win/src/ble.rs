@@ -2,6 +2,7 @@
 //! github.com/giagar5/BlueShare), which works with Android 16 tablets; pacing and link checks follow windows-ble-hid (MIT).
 use crate::state::*;
 use padslide::engine::Report;
+use padslide::words::{self, Text};
 use std::sync::atomic::Ordering::SeqCst;
 use std::sync::mpsc::channel;
 use std::sync::Mutex;
@@ -30,9 +31,9 @@ fn uuid(short: u16) -> GUID { GUID::from_u128((short as u128) << 96 | 0x0000_100
 fn buffer(b: &[u8]) -> Result<IBuffer> { let w = DataWriter::new()?; w.WriteBytes(b)?; w.DetachBuffer() }
 
 /// What the window shows. A `windows` error cannot carry the text: it passes through the system, which may drop it.
-struct Fail(String);
-impl From<Error> for Fail { fn from(e: Error) -> Self { Fail(format!("蓝牙出错：{} {:#010x}", e.message(), e.code().0)) } }
-fn ok(what: &str, e: BluetoothError) -> std::result::Result<(), Fail> { if e == BluetoothError::Success { Ok(()) } else { Err(Fail(format!("{what}: {e:?}"))) } }
+struct Fail(Text);
+impl From<Error> for Fail { fn from(e: Error) -> Self { Fail(words::bluetooth_error(&e.message(), e.code().0)) } }
+fn ok(what: impl FnOnce(&str) -> Text, e: BluetoothError) -> std::result::Result<(), Fail> { if e == BluetoothError::Success { Ok(()) } else { Err(Fail(what(&format!("{e:?}")))) } }
 
 struct Link { provider: GattServiceProvider, keyboard: GattLocalCharacteristic, mouse: GattLocalCharacteristic }
 static LINK: Mutex<Option<Link>> = Mutex::new(None);
@@ -73,20 +74,20 @@ fn find(id: &str) -> Result<BluetoothLEDevice> { wait(BluetoothLEDevice::FromIdA
 
 static ADAPTER: Mutex<String> = Mutex::new(String::new());
 fn check_adapter() -> std::result::Result<(), Fail> {
-    let say = |s: &str| Err(Fail(s.into()));
-    let Ok(adapter) = BluetoothAdapter::GetDefaultAsync().and_then(|a| wait(a, 10)) else { return say("这台电脑没有蓝牙，或蓝牙驱动没装好") };
+    let say = |s| Err(Fail(s));
+    let Ok(adapter) = BluetoothAdapter::GetDefaultAsync().and_then(|a| wait(a, 10)) else { return say(words::NO_BLUETOOTH) };
     let radio = adapter.GetRadioAsync().and_then(|r| wait(r, 10)).and_then(|r| r.State());
     let (le, peripheral) = (adapter.IsLowEnergySupported().unwrap_or(false), adapter.IsPeripheralRoleSupported().unwrap_or(false));
     let found = format!("adapter: radio {radio:?}, low energy {le}, peripheral role {peripheral}");
     { let mut last = lock(&ADAPTER); if *last != found { log(&found); *last = found } }
-    if radio.is_ok_and(|s| s != RadioState::On) { return say("电脑的蓝牙没有打开，请先打开") }
-    if !peripheral { return say("这台电脑的蓝牙适配器不能当键盘鼠标用（不支持低功耗外设模式）。换一个蓝牙 5.0 以上的 USB 适配器再试") }
+    if radio.is_ok_and(|s| s != RadioState::On) { return say(words::BLUETOOTH_OFF) }
+    if !peripheral { return say(words::NO_PERIPHERAL) }
     Ok(())
 }
 
 fn publish() -> std::result::Result<Link, Fail> {
     let made = wait(GattServiceProvider::CreateAsync(uuid(0x1812))?, 10)?;
-    ok("无法发布键鼠服务", made.Error()?)?;
+    ok(words::cannot_publish, made.Error()?)?;
     let provider = made.ServiceProvider()?;
     let service = provider.Service()?;
     let (r, w, n) = (GattCharacteristicProperties::Read, GattCharacteristicProperties::WriteWithoutResponse, GattCharacteristicProperties::Notify);
@@ -122,7 +123,7 @@ fn add(service: &GattLocalService, id: u16, props: GattCharacteristicProperties,
     p.SetWriteProtectionLevel(level)?;
     if fixed { p.SetStaticValue(&buffer(value)?)? }
     let made = wait(service.CreateCharacteristicAsync(uuid(id), &p)?, 10)?;
-    ok(&format!("无法创建键鼠服务的 {id:#x}"), made.Error()?)?;
+    ok(|e| words::cannot_create_part(id, e), made.Error()?)?;
     let c = made.Characteristic()?;
     if !fixed {
         c.ReadRequested(&TypedEventHandler::<GattLocalCharacteristic, GattReadRequestedEventArgs>::new(move |_, a| {
@@ -149,7 +150,7 @@ fn add(service: &GattLocalService, id: u16, props: GattCharacteristicProperties,
         let d = GattLocalDescriptorParameters::new()?;
         d.SetReadProtectionLevel(level)?;
         d.SetStaticValue(&buffer(&reference)?)?;
-        ok("无法创建报告描述", wait(c.CreateDescriptorAsync(uuid(0x2908), &d)?, 10)?.Error()?)?;
+        ok(words::cannot_create_descriptor, wait(c.CreateDescriptorAsync(uuid(0x2908), &d)?, 10)?.Error()?)?;
     }
     Ok(c)
 }
@@ -200,11 +201,11 @@ impl Watch {
         }
         set_ready(up && both.contains(&chosen));
         let pc = std::env::var("COMPUTERNAME").unwrap_or_default();
-        set_status(if READY.load(SeqCst) { "平板已连接".into() }
+        set_status(if READY.load(SeqCst) { words::CONNECTED }
             else if let Some(why) = trouble { why }
-            else if !on { "正在启动蓝牙键鼠…".into() }
-            else if chosen.is_empty() { format!("等待平板：在平板的蓝牙设置里点「{pc}」配对") }
-            else { format!("等待平板重新连接。连不上时，在平板的蓝牙设置里点「{pc}」；还不行就取消配对再配一次") });
+            else if !on { words::STARTING }
+            else if chosen.is_empty() { words::waiting_to_pair(&pc) }
+            else { words::waiting_to_reconnect(&pc) });
         Ok(())
     }
 }

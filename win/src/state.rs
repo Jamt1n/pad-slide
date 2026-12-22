@@ -1,5 +1,6 @@
 //! What the threads share: the engine, settings, link status and the log.
 use padslide::engine::Engine;
+use padslide::words::{self, Language, Text};
 use std::collections::VecDeque;
 use std::io::Write;
 use std::path::PathBuf;
@@ -16,7 +17,7 @@ pub static READY: AtomicBool = AtomicBool::new(false); // the chosen tablet is c
 pub static ENABLED: AtomicBool = AtomicBool::new(true);
 pub static QUIT: AtomicBool = AtomicBool::new(false);
 pub static INTERVAL_MS: AtomicU32 = AtomicU32::new(15); // Bluetooth connection interval
-pub static STATUS: Mutex<String> = Mutex::new(String::new());
+pub static STATUS: Mutex<Text> = Mutex::new(words::NOTHING);
 pub static HOSTS: Mutex<Vec<(String, String)>> = Mutex::new(vec![]); // connected devices: id, name
 pub static SETTINGS: LazyLock<Mutex<Settings>> = LazyLock::new(|| Mutex::new(Settings::load()));
 pub static WINDOW: AtomicIsize = AtomicIsize::new(0);
@@ -26,20 +27,21 @@ static START: LazyLock<Instant> = LazyLock::new(Instant::now);
 pub fn now() -> f64 { START.elapsed().as_secs_f64() + 10.0 }
 pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
 pub fn tell_window() { let h = WINDOW.load(SeqCst); if h != 0 { unsafe { let _ = PostMessageW(Some(HWND(h as _)), WM_STATE, WPARAM(0), LPARAM(0)); } } }
-pub fn set_status(s: impl Into<String>) { let s = s.into(); let mut now = lock(&STATUS); if *now != s { log(&format!("status: {s}")); *now = s; drop(now); tell_window() } }
+pub fn set_status(s: Text) { let mut now = lock(&STATUS); if *now != s { log(&format!("status: {}", s.en)); *now = s; drop(now); tell_window() } }
 
-pub struct Settings { pub device: String, pub width: f64, pub height: f64, pub speed: f64, pub tile: Option<(f64, f64)> }
+pub struct Settings { pub device: String, pub width: f64, pub height: f64, pub speed: f64, pub tile: Option<(f64, f64)>, pub language: Language }
 
 impl Settings {
     fn path() -> PathBuf { PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("PadSlide").join("settings.txt") }
     fn load() -> Settings {
-        let mut s = Settings { device: String::new(), width: 1920.0, height: 1200.0, speed: 2.25, tile: None };
+        let mut s = Settings { device: String::new(), width: 1920.0, height: 1200.0, speed: 2.25, tile: None, language: Language::En };
         let (mut x, mut y) = (None, None);
         for line in std::fs::read_to_string(Self::path()).unwrap_or_default().lines() {
             let Some((k, v)) = line.split_once('=') else { continue };
             let n = v.parse::<f64>().ok().filter(|n| n.is_finite());
             match (k, n) {
                 ("device", _) => s.device = v.into(),
+                ("language", _) => s.language = Language::parse(v),
                 ("width", Some(n)) if n >= 320.0 => s.width = n,
                 ("height", Some(n)) if n >= 320.0 => s.height = n,
                 ("speed", Some(n)) if n > 0.0 => s.speed = n,
@@ -53,7 +55,7 @@ impl Settings {
     }
     pub fn save(&self) {
         let tile = self.tile.map(|(x, y)| format!("tile_x={x}\ntile_y={y}\n")).unwrap_or_default();
-        let text = format!("device={}\nwidth={}\nheight={}\nspeed={}\n{tile}", self.device, self.width, self.height, self.speed);
+        let text = format!("device={}\nwidth={}\nheight={}\nspeed={}\nlanguage={}\n{tile}", self.device, self.width, self.height, self.speed, self.language.code());
         let _ = std::fs::create_dir_all(Self::path().parent().unwrap());
         if let Err(e) = std::fs::write(Self::path(), text) { log(&format!("settings not saved: {e}")) }
     }
