@@ -56,7 +56,7 @@ struct Report: Equatable {
 struct Engine {
     var config = Config()
     private(set) var tile = CGRect.zero, contacts: [Contact] = []
-    var available = false { didSet { if !available && remote { leave("连接断开", at: lastTime) } } }
+    var available = false { didSet { if !available && remote { leave("link lost", at: lastTime) } } }
     private(set) var remote = false
     private(set) var changes: [Change] = []
 
@@ -196,7 +196,7 @@ struct Engine {
         // The position is an estimate: go to the nearest place that touches rather than refuse.
         let at = desktop(edge)
         door = contacts.filter { $0.edge == edge }.min { max($0.lo - at, at - $0.hi, 0) < max($1.lo - at, at - $1.hi, 0) }
-        leave("推回 Mac", at: now)
+        leave("pushed back", at: now)
     }
 
     // MARK: - Keys
@@ -222,7 +222,7 @@ struct Engine {
         guard ctrlAlone else { return }
         ctrlAlone = false
         ctrlTaps = ctrlTaps.filter { now - $0 < 1.2 } + [now]
-        if ctrlTaps.count >= 3 { ctrlTaps = []; leave("连按三下 Ctrl", at: now) }
+        if ctrlTaps.count >= 3 { ctrlTaps = []; leave("left Ctrl three times", at: now) }
     }
 
     private func mask() -> UInt8 { padButtons.reduce(0) { $1 < 5 ? $0 | (1 << UInt8($1)) : $0 } }

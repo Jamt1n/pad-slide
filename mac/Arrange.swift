@@ -52,36 +52,38 @@ final class ArrangeView: NSView {
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .layoutArea }
     override func accessibilityLabel() -> String? {
-        let words = [Edge.left: "左边", .right: "右边", .top: "上方", .bottom: "下方"]
-        return "平板在" + Layout.contacts(tile, displays).map { c in (screens.first { $0.frame == c.display }?.name ?? "") + words[c.edge]! }.joined(separator: "、")
+        Words.arrangement(Layout.contacts(tile, displays).map { c in (c.edge, screens.first { $0.frame == c.display }?.name ?? "") }).now
     }
 }
 
 final class ArrangeWindow: NSObject, NSTextFieldDelegate {
     let view = ArrangeView()
     private let window: NSWindow, devices = NSPopUpButton(), width = NSTextField(), height = NSTextField(), status = NSTextField(labelWithString: "")
-    private static let choose = "选择平板…"          // shown until the user picks one: a paired phone must never get the keyboard by itself
+    private static var choose: String { Words.choose.now }   // shown until the user picks one: a paired phone must never get the keyboard by itself
     var pickDevice: ((String) -> Void)?, resized: ((Double, Double) -> Void)?
 
     override init() {
         window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 640, height: 470), styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
         super.init()
-        window.title = "PadSlide 排列"; window.isReleasedWhenClosed = false
-        let hint = NSTextField(wrappingLabelWithString: "把灰色的平板拖到它实际摆放的位置。橙色的线是鼠标能滑过去的地方。")
+        window.title = Words.windowTitle.now; window.isReleasedWhenClosed = false
+        let hint = NSTextField(wrappingLabelWithString: Words.hint.now)
         for f in [width, height] { f.delegate = self; f.alignment = .right; f.formatter = { let n = NumberFormatter(); n.minimum = 320; n.maximum = 10000; n.allowsFloats = false; n.usesGroupingSeparator = false; return n }(); f.widthAnchor.constraint(equalToConstant: 58).isActive = true }
-        width.setAccessibilityLabel("平板宽度（像素）"); height.setAccessibilityLabel("平板高度（像素）"); devices.setAccessibilityLabel("平板")
+        width.setAccessibilityLabel(Words.widthLabel.now); height.setAccessibilityLabel(Words.heightLabel.now); devices.setAccessibilityLabel(Words.tablet.now)
         devices.target = self; devices.action = #selector(picked); devices.widthAnchor.constraint(lessThanOrEqualToConstant: 230).isActive = true
-        let turn = NSButton(title: "横竖对调", target: self, action: #selector(swap))
-        let row = NSStackView(views: [NSTextField(labelWithString: "平板"), devices, NSTextField(labelWithString: "分辨率"), width, NSTextField(labelWithString: "×"), height, turn]); row.spacing = 8
+        let turn = NSButton(title: Words.rotate.now, target: self, action: #selector(swap))
+        let row = NSStackView(views: [NSTextField(labelWithString: Words.tablet.now), devices, NSTextField(labelWithString: Words.resolution.now), width, NSTextField(labelWithString: "×"), height, turn]); row.spacing = 8
         status.textColor = .secondaryLabelColor; status.lineBreakMode = .byTruncatingTail
         let all = NSStackView(views: [hint, view, row, status]); all.orientation = .vertical; all.alignment = .leading; all.spacing = 12
         all.edgeInsets = NSEdgeInsets(top: 16, left: 20, bottom: 16, right: 20); view.translatesAutoresizingMaskIntoConstraints = false
         window.contentView = all
+        all.widthAnchor.constraint(equalToConstant: 640).isActive = true
         view.widthAnchor.constraint(equalToConstant: 600).isActive = true; view.heightAnchor.constraint(equalToConstant: 320).isActive = true
         window.setContentSize(all.fittingSize); window.center()
     }
 
     var visible: Bool { window.isVisible }
+    var topLeft: CGPoint { get { CGPoint(x: window.frame.minX, y: window.frame.maxY) } set { window.setFrameTopLeftPoint(newValue) } }
+    func close() { window.close() }
     func show() { NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil); window.makeFirstResponder(nil) }
     /// `names` are the paired devices macOS reports; `device` is the chosen one, or empty.
     func update(names paired: [String], device: String, width w: Double, height h: Double, status text: String) {
@@ -89,7 +91,7 @@ final class ArrangeWindow: NSObject, NSTextFieldDelegate {
         if devices.itemTitles != names { devices.removeAllItems(); names.forEach { devices.menu!.addItem(NSMenuItem(title: $0, action: nil, keyEquivalent: "")) } }
         if devices.titleOfSelectedItem != shown { devices.selectItem(withTitle: shown) }
         if width.currentEditor() == nil { width.doubleValue = w }; if height.currentEditor() == nil { height.doubleValue = h }
-        let label = device.isEmpty ? "平板" : device; if view.tileName != label { view.tileName = label }; if status.stringValue != text { status.stringValue = text }
+        let label = device.isEmpty ? Words.tablet.now : device; if view.tileName != label { view.tileName = label }; if status.stringValue != text { status.stringValue = text }
     }
     @objc private func picked() { if let t = devices.titleOfSelectedItem, t != Self.choose { pickDevice?(t) } }
     @objc private func swap() { resized?(height.doubleValue, width.doubleValue) }

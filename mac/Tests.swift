@@ -157,5 +157,10 @@ func writeTrace(_ path: String) {
         r.radio = true; r.e.leave("end", at: r.t); r.wait(0.3)
         check(mac.isEmpty && mb.isEmpty, "stuck on the Mac: \(mac) \(mb)"); check((r.lastKeys ?? []).allSatisfy { $0 == 0 } && (r.lastButtons ?? 0) == 0, "stuck on the tablet"); if failures > 5 { break }
     }
+    // Words: both languages are complete, and Chinese shows up in English only where it names the language.
+    let cjk = { (s: String) in s.unicodeScalars.contains { (0x3000...0x303F).contains($0.value) || (0x4E00...0x9FFF).contains($0.value) || (0xFF00...0xFFEF).contains($0.value) } }
+    for w in Words.all { check(!w.zh.isEmpty, "no Chinese for \(w.en)"); check(w == Words.language || !cjk(w.en), "Chinese in the English text \(w.en)") }
+    check(Language.from("zh") == .zh && Language.from("fr") == .en && Language.from(nil) == .en && Language.current == .en, "English unless Chinese is chosen")
+
     print(failures == 0 ? "all checks passed" : "\(failures) failures"); exit(failures == 0 ? 0 : 1)
 } }

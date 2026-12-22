@@ -35,12 +35,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
     private var tap: CFMachPort?, sender: DispatchSourceTimer?, activity: NSObjectProtocol?
     private var item: NSStatusItem!, signals: [DispatchSourceSignal] = []
     private var screens: [Screen] = [], window: ArrangeWindow?
-    private var enabled = true, note: String?, permissions = "", sawKey = false
+    private var enabled = true, note: Text?, permissions = "", sawKey = false
     private var now: Double { ProcessInfo.processInfo.systemUptime }
 
     func applicationDidFinishLaunching(_: Notification) {
         log("--- started")
-        defaults.register(defaults: ["device": "", "width": 1920.0, "height": 1200.0, "speed": 2.25, "pointsPerNotch": 40.0, "pushToEnter": 40.0, "pushToExit": 60.0])
+        defaults.register(defaults: ["device": "", "width": 1920.0, "height": 1200.0, "speed": 2.25, "pointsPerNotch": 40.0, "pushToEnter": 40.0, "pushToExit": 60.0, "language": "en"])
+        Language.current = .from(defaults.string(forKey: "language"))
         loadConfig(); arrange()
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.menu = NSMenu(); item.menu!.delegate = self
@@ -48,9 +49,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
         link.log = { log($0) }
         link.onReadyChange = { [weak self] _ in self?.refresh() }
         bluetooth = CBCentralManager(delegate: self, queue: nil, options: [CBCentralManagerOptionShowPowerAlertKey: false])
-        NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in self?.leave("显示器变化"); self?.arrange() }
-        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in self?.leave("屏幕休眠") }
-        DistributedNotificationCenter.default().addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in self?.leave("锁屏") }
+        NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in self?.leave("displays changed"); self?.arrange() }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in self?.leave("displays asleep") }
+        DistributedNotificationCenter.default().addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in self?.leave("screen locked") }
         for s in [SIGTERM, SIGINT] { signal(s, SIG_IGN); let src = DispatchSource.makeSignalSource(signal: s, queue: .main); src.setEventHandler { NSApp.terminate(nil) }; src.resume(); signals.append(src) }
         AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary)
         Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.watch() }
@@ -59,7 +60,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
     }
     func applicationShouldHandleReopen(_: NSApplication, hasVisibleWindows _: Bool) -> Bool { showArrangement(); return false }
 
-    func applicationWillTerminate(_: Notification) { leave("退出"); pump(); link.stop(); log("stopped") }
+    func applicationWillTerminate(_: Notification) { leave("quit"); pump(); link.stop(); log("stopped") }
 
     func centralManagerDidUpdateState(_ c: CBCentralManager) {
         log("bluetooth state \(c.state.rawValue), permission \(CBManager.authorization.rawValue)")
@@ -81,7 +82,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
         var ids = [CGDirectDisplayID](repeating: 0, count: 16), n: UInt32 = 0
         CGGetActiveDisplayList(16, &ids, &n)
         let names = Dictionary(NSScreen.screens.map { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID ?? 0, $0.localizedName) }, uniquingKeysWith: { a, _ in a })
-        screens = ids.prefix(Int(n)).map { Screen(frame: CGDisplayBounds($0), name: names[$0] ?? "显示器", main: CGDisplayIsMain($0) != 0) }
+        screens = ids.prefix(Int(n)).map { Screen(frame: CGDisplayBounds($0), name: names[$0] ?? Words.display.now, main: CGDisplayIsMain($0) != 0) }
         guard let first = screens.first(where: \.main) ?? screens.first else { return }
         let size = Layout.tile(width: engine.config.width, height: engine.config.height), saved = defaults.object(forKey: "tileX") != nil
         let origin = saved ? CGPoint(x: defaults.double(forKey: "tileX"), y: defaults.double(forKey: "tileY")) : CGPoint(x: first.frame.maxX, y: first.frame.midY - size.height / 2)
@@ -93,13 +94,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
         if window == nil {
             let w = ArrangeWindow(); window = w
             w.view.moved = { [weak self] r in guard let self else { return }; self.defaults.set(r.minX, forKey: "tileX"); self.defaults.set(r.minY, forKey: "tileY"); self.arrange(); log("arranged: \(self.engine.contacts.map { "\($0.edge) \(Int($0.lo))-\(Int($0.hi))" })") }
-            w.pickDevice = { [weak self] name in guard let self, name != self.defaults.string(forKey: "device") else { return }; self.leave("换平板"); self.pump(); self.defaults.set(name, forKey: "device"); self.link.useDevice(name); self.updateWindow() }
-            w.resized = { [weak self] a, b in guard let self else { return }; self.leave("改分辨率"); self.defaults.set(a, forKey: "width"); self.defaults.set(b, forKey: "height"); self.loadConfig(); self.arrange(); self.updateWindow() }
+            w.pickDevice = { [weak self] name in guard let self, name != self.defaults.string(forKey: "device") else { return }; self.leave("another tablet"); self.pump(); self.defaults.set(name, forKey: "device"); self.link.useDevice(name); self.updateWindow() }
+            w.resized = { [weak self] a, b in guard let self else { return }; self.leave("size changed"); self.defaults.set(a, forKey: "width"); self.defaults.set(b, forKey: "height"); self.loadConfig(); self.arrange(); self.updateWindow() }
         }
         arrange(); updateWindow(); window!.show()
     }
 
-    private var statusText: String { note ?? (!enabled ? "已暂停" : link.ready ? "平板已连接" : defaults.string(forKey: "device")!.isEmpty ? "先在平板的蓝牙设置里和这台 Mac 配对，再到排列窗口里选中它" : "等待平板连接：在平板的蓝牙设置里和这台 Mac 配对，并保持蓝牙打开") }
+    private var statusText: String { (note ?? (!enabled ? Words.paused : link.ready ? Words.connected : defaults.string(forKey: "device")!.isEmpty ? Words.chooseFirst : Words.waiting)).now }
     private func updateWindow() {
         window?.update(names: link.pairedNames(), device: defaults.string(forKey: "device")!, width: engine.config.width, height: engine.config.height, status: statusText)
     }
@@ -110,8 +111,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
         if allowed != permissions { permissions = allowed; log(allowed) }
         if tap == nil, AXIsProcessTrusted() { startTap() }
         let secure = IsSecureEventInputEnabled()
-        if secure, engine.remote { leave("Mac 正在输入密码") }
-        let text = tap == nil ? "等待「辅助功能」权限" : secure ? "有程序正独占键盘（密码框），暂不能滑过去" : nil
+        if secure, engine.remote { leave("password field") }
+        let text = tap == nil ? Words.noPermission : secure ? Words.passwordField : nil
         if text != note { note = text; refresh() }
         if window?.visible == true { updateWindow() }
     }
@@ -164,7 +165,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
     }
 
     private func receive(_ type: CGEventType, _ e: CGEvent) -> Bool {
-        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput { log("tap was disabled (\(type.rawValue)); re-enabled"); leave("系统暂停了接管"); if let tap { CGEvent.tapEnable(tap: tap, enable: true) }; return false }
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput { log("tap was disabled (\(type.rawValue)); re-enabled"); leave("macOS paused the event tap"); if let tap { CGEvent.tapEnable(tap: tap, enable: true) }; return false }
         if type == .keyDown, !sawKey { sawKey = true; log("keyboard events are arriving") }
         guard let input = decode(type, e) else { return false }
         let swallow = engine.handle(input, at: now)
@@ -210,16 +211,16 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
             let i = NSMenuItem(title: title, action: action, keyEquivalent: ""); i.target = self; i.state = on ? .on : .off; i.representedObject = value; (m ?? menu).addItem(i)
         }
         func submenu(_ title: String, _ fill: (NSMenu) -> Void) { let i = NSMenuItem(title: title, action: nil, keyEquivalent: ""); i.submenu = NSMenu(); fill(i.submenu!); menu.addItem(i) }
-        let words = [Edge.left: "左", .right: "右", .top: "上", .bottom: "下"]
-        add(note ?? (!enabled ? "已暂停" : link.ready ? "平板已连接，鼠标推过屏幕\(engine.contacts.first.map { words[$0.edge]! } ?? "")边缘即可" : "等待平板连接…"), nil)
+        add((note ?? (!enabled ? Words.paused : link.ready ? Words.connected(past: engine.contacts.first?.edge) : Words.waitingShort)).now, nil)
         menu.addItem(.separator())
-        add("启用滑屏", #selector(toggle), on: enabled)
-        add("排列…", #selector(openArrangement))
-        submenu("指针速度") { m in for (t, v) in [("慢", 1.6), ("中", 2.25), ("快", 3.0)] { add(t, #selector(setSpeed), on: engine.config.speed == v, value: v, to: m) } }
+        add(Words.enable.now, #selector(toggle), on: enabled)
+        add(Words.arrange.now, #selector(openArrangement))
+        submenu(Words.speed.now) { m in for (t, v) in [(Words.slow, 1.6), (Words.medium, 2.25), (Words.fast, 3.0)] { add(t.now, #selector(setSpeed), on: engine.config.speed == v, value: v, to: m) } }
+        submenu(Words.language.now) { m in for l in Language.allCases { add(l.name, #selector(setLanguage), on: Language.current == l, value: l.rawValue, to: m) } }
         menu.addItem(.separator())
-        add("登录时启动", #selector(toggleLogin), on: SMAppService.mainApp.status == .enabled)
-        add("卡住时：连按三下左 Ctrl 回到 Mac", nil)
-        add("退出", #selector(quit))
+        add(Words.openAtLogin.now, #selector(toggleLogin), on: SMAppService.mainApp.status == .enabled)
+        add(Words.stuck.now, nil)
+        add(Words.quit.now, #selector(quit))
     }
     @objc private func toggle() { enabled.toggle(); refresh() }
     @objc private func openArrangement() { showArrangement() }
@@ -228,6 +229,15 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
         if SMAppService.mainApp.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
     }
     @objc private func setSpeed(_ i: NSMenuItem) { defaults.set(i.representedObject, forKey: "speed"); loadConfig() }
+    /// The window's fixed texts are set when it is made, so another one takes its place.
+    @objc private func setLanguage(_ i: NSMenuItem) {
+        let l = Language.from(i.representedObject as? String)
+        guard l != Language.current else { return }
+        Language.current = l; defaults.set(l.rawValue, forKey: "language")
+        let old = window, shown = old?.visible == true; window = nil; old?.close()
+        arrange(); refresh()                                          // arrange() renames unnamed displays
+        if shown, let old { showArrangement(); window!.topLeft = old.topLeft }
+    }
     @objc private func quit() { NSApp.terminate(nil) }
 }
 

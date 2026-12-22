@@ -3,17 +3,17 @@
 # macOS ties the permissions to the signature, so the same identity is used every time.
 set -eu
 cd "$(dirname "$0")"
-VERSION=0.3
+VERSION=0.4
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 SIGN_ID=${SIGN_ID:-$(security find-identity -v -p codesigning | awk '/Apple Development/ {print $2; exit}')}
 APP=build/PadSlide.app
 mkdir -p $APP/Contents/MacOS $APP/Contents/Resources
-xcrun swiftc -O -swift-version 5 -parse-as-library Layout.swift Core.swift Tests.swift -o build/tests
+xcrun swiftc -O -swift-version 5 -parse-as-library Layout.swift Words.swift Core.swift Tests.swift -o build/tests
 build/tests
 for arch in arm64 x86_64; do (                        # Apple silicon and Intel, macOS 13 and later
   t="$arch-apple-macos13.0"
   xcrun clang -target $t -fobjc-arc -Wall -Wno-deprecated-declarations -O2 -c BTLink.m -o build/BTLink-$arch.o
-  xcrun swiftc -target $t -O -swift-version 5 -parse-as-library -import-objc-header BTLink.h Layout.swift Core.swift Arrange.swift App.swift build/BTLink-$arch.o \
+  xcrun swiftc -target $t -O -swift-version 5 -parse-as-library -import-objc-header BTLink.h Layout.swift Words.swift Core.swift Arrange.swift App.swift build/BTLink-$arch.o \
     -framework Cocoa -framework Carbon -framework IOBluetooth -framework CoreBluetooth -framework ServiceManagement -o build/PadSlide-$arch ) & pids="${pids:-} $!"; done
 for p in $pids; do wait $p; done
 lipo -create build/PadSlide-arm64 build/PadSlide-x86_64 -output $APP/Contents/MacOS/PadSlide
@@ -27,6 +27,7 @@ cat > $APP/Contents/Info.plist <<PL
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
+<key>CFBundleDevelopmentRegion</key><string>en</string>
 <key>CFBundleIdentifier</key><string>local.padslide.app</string>
 <key>CFBundleName</key><string>PadSlide</string>
 <key>CFBundleExecutable</key><string>PadSlide</string>
@@ -36,11 +37,16 @@ cat > $APP/Contents/Info.plist <<PL
 <key>CFBundleVersion</key><string>$VERSION</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>LSUIElement</key><true/>
-<key>NSBluetoothAlwaysUsageDescription</key><string>让平板把这台 Mac 当成蓝牙键盘和鼠标。</string>
+<key>NSBluetoothAlwaysUsageDescription</key><string>PadSlide acts as a Bluetooth keyboard and mouse for your tablet.</string>
 </dict></plist>
 PL
+# The Bluetooth prompt is macOS's own, so it follows the system language.
+for l in en zh-Hans; do mkdir -p $APP/Contents/Resources/$l.lproj; done
+usage() { printf 'NSBluetoothAlwaysUsageDescription = "%s";\n' "$1"; }
+usage 'PadSlide acts as a Bluetooth keyboard and mouse for your tablet.' > $APP/Contents/Resources/en.lproj/InfoPlist.strings
+usage '让平板把这台 Mac 当成蓝牙键盘和鼠标。' > $APP/Contents/Resources/zh-Hans.lproj/InfoPlist.strings
 codesign --force --sign "${SIGN_ID:--}" --identifier local.padslide.app $APP
 [ "${1:-}" = dmg ] || exit 0
-mkdir -p ../dist build/dmg; ditto $APP build/dmg/PadSlide.app; ln -sfn /Applications build/dmg/Applications; cp 安装说明.txt build/dmg/
+mkdir -p ../dist build/dmg; ditto $APP build/dmg/PadSlide.app; ln -sfn /Applications build/dmg/Applications; cp Install.txt 安装说明.txt build/dmg/
 hdiutil create -quiet -ov -volname PadSlide -srcfolder build/dmg -format UDZO "../dist/PadSlide-$VERSION-mac.dmg"
 ls -l ../dist
