@@ -2,10 +2,7 @@
 import CoreGraphics
 import Foundation
 
-enum Side: String { case right, left }
-
 struct Config {
-    var side = Side.right
     var speed = 2.25            // tablet pixels per Mac point (the tablet draws 1 dp as 2.25 px)
     var width = 3504.0, height = 2190.0
     var pushToEnter = 40.0      // points pushed past the Mac's edge
@@ -58,7 +55,7 @@ struct Report: Equatable {
 
 struct Engine {
     var config = Config()
-    var displays: [CGRect] = []
+    private(set) var tile = CGRect.zero, contacts: [Contact] = []
     var available = false { didSet { if !available && remote { leave("连接断开", at: lastTime) } } }
     private(set) var remote = false
     private(set) var changes: [Change] = []
@@ -71,8 +68,8 @@ struct Engine {
     private var ops: [Op] = []
     private var arrival: Double?                  // when the pointer may be placed after being slammed into the corner
     private var slam: Report?
-    private var push = 0.0, lastPush = -1.0
-    private var entry = CGRect.zero
+    private var push = 0.0, lastPush = -1.0, pushEdge: Edge?
+    private var door: Contact?                    // where the pointer went over
     private(set) var pad = CGPoint.zero           // estimated pointer position on the tablet
     private var rest = (x: 0.0, y: 0.0), notch = (v: 0.0, h: 0.0)
     private var sentButtons: UInt8 = 0
@@ -81,6 +78,8 @@ struct Engine {
     static let settle = 0.16                      // the tablet forgets the slam's speed after about 0.1 s
 
     var idle: Bool { !remote && ops.isEmpty && slam == nil }
+    /// The tablet's place on the desktop. Takes effect at the next crossing.
+    mutating func arrange(tile: CGRect, displays: [CGRect]) { self.tile = tile; contacts = Layout.contacts(tile, displays); push = 0 }
     mutating func takeChanges() -> [Change] { defer { changes = [] }; return changes }
 
     /// Returns true when the Mac must not see the event.
@@ -90,7 +89,7 @@ struct Engine {
         case let .motion(dx, dy, x, y, dragging):
             if !dragging { macButtons = [] }                          // in case a release was never seen
             if remote { moveOnPad(dx, dy, now); return true }
-            return tryEnter(dx, x, y, now)
+            return tryEnter(dx, dy, x, y, now)
         case let .button(i, down):
             if down {
                 guard remote else { macButtons.insert(i); return false }
@@ -113,13 +112,19 @@ struct Engine {
     }
 
     mutating func leave(_ why: String, at now: Double) {
-        guard remote else { return }
+        guard remote, let door else { return }
         remote = false; push = 0; arrival = nil; slam = nil
         swallowKeys.formUnion(padKeys); swallowButtons.formUnion(padButtons)
         padKeys = []; padButtons = []
         ops = [.report(keyboard()), .buttons(0)]                      // nothing stays pressed on the tablet
-        let y = entry.minY + min(max(pad.y / config.height, 0), 1) * (entry.height - 1)
-        changes.append(.left(x: config.side == .right ? entry.maxX - 3 : entry.minX + 2, y: y, why: why))
+        let along = min(max(desktop(door.edge), door.lo), door.hi - 1), line = door.edge.position(in: door.display)
+        let inside = door.edge == .right || door.edge == .bottom ? line - 3 : line + 2
+        changes.append(door.edge.vertical ? .left(x: inside, y: along, why: why) : .left(x: along, y: inside, why: why))
+    }
+
+    /// The tablet pointer's place along an edge, in desktop points.
+    private func desktop(_ e: Edge) -> Double {
+        e.vertical ? tile.minY + pad.y / config.height * tile.height : tile.minX + pad.x / config.width * tile.width
     }
 
     /// Reports to send now. `send` returns false when the radio is busy; the rest is kept for the next call.
@@ -127,8 +132,7 @@ struct Engine {
         if let s = slam { guard send(s) else { return }; slam = nil; arrival = now + Self.settle; return }
         if let t = arrival {
             guard now >= t else { return }
-            let x = config.side == .right ? 4 : -4
-            guard send(.mouse(0, x, Int((entryY / Acceleration.slowGain).rounded()))) else { return }
+            guard send(.mouse(0, Int((jump.x / Acceleration.slowGain).rounded()), Int((jump.y / Acceleration.slowGain).rounded()))) else { return }
             arrival = nil; lastMove = now; return
         }
         var moved = false
@@ -151,21 +155,27 @@ struct Engine {
 
     // MARK: - Crossing
 
-    private var entryY = 0.0
+    private var jump = CGPoint.zero               // from the corner to the entry point, tablet pixels
 
-    private mutating func tryEnter(_ dx: Double, _ x: Double, _ y: Double, _ now: Double) -> Bool {
-        let outward = config.side == .right ? dx : -dx
-        guard available, macButtons.isEmpty, outward > 0, let d = displays.first(where: { $0.contains(CGPoint(x: x, y: y)) }) else { push = 0; return false }
-        let atEdge = config.side == .right ? x >= d.maxX - 1.5 : x <= d.minX + 0.5
-        let beyond = CGPoint(x: config.side == .right ? d.maxX + 1 : d.minX - 1, y: y)
-        guard atEdge, !displays.contains(where: { $0.contains(beyond) }) else { push = 0; return false }
-        if now - lastPush > 0.3 { push = 0 }
-        push += outward; lastPush = now
+    private mutating func tryEnter(_ dx: Double, _ dy: Double, _ x: Double, _ y: Double, _ now: Double) -> Bool {
+        guard available, macButtons.isEmpty, let c = contacts.first(where: { c in
+            let (across, along) = c.edge.vertical ? (x, y) : (y, x)
+            return c.edge.outward(dx, dy) > 0 && abs(across - c.edge.position(in: c.display)) <= 1.5 && along >= c.lo && along < c.hi
+        }) else { push = 0; return false }
+        if now - lastPush > 0.3 || c.edge != pushEdge { push = 0 }
+        push += c.edge.outward(dx, dy); lastPush = now; pushEdge = c.edge
         guard push >= config.pushToEnter else { return false }
-        remote = true; push = 0; entry = d; ops = []; rest = (0, 0); notch = (0, 0); ctrlTaps = []; sentButtons = 0
-        entryY = (y - d.minY) / d.height * config.height
-        pad = CGPoint(x: config.side == .right ? 8 : config.width - 8, y: entryY)
-        slam = .mouse(0, config.side == .right ? -32000 : 32000, -32000)
+        remote = true; push = 0; door = c; ops = []; rest = (0, 0); notch = (0, 0); ctrlTaps = []; sentButtons = 0
+        let (w, h) = (config.width, config.height)
+        switch c.edge {
+        case .right: pad = CGPoint(x: 8, y: (y - tile.minY) / tile.height * h)
+        case .left: pad = CGPoint(x: w - 8, y: (y - tile.minY) / tile.height * h)
+        case .bottom: pad = CGPoint(x: (x - tile.minX) / tile.width * w, y: 8)
+        case .top: pad = CGPoint(x: (x - tile.minX) / tile.width * w, y: h - 8)
+        }
+        let farX = c.edge == .left, farY = c.edge == .top             // which corner to start from
+        slam = .mouse(0, farX ? 32000 : -32000, farY ? 32000 : -32000)
+        jump = CGPoint(x: farX ? pad.x - w : pad.x, y: farY ? pad.y - h : pad.y)
         changes.append(.entered)
         return true
     }
@@ -173,12 +183,20 @@ struct Engine {
     private mutating func moveOnPad(_ dx: Double, _ dy: Double, _ now: Double) {
         let (px, py) = (dx * config.speed, dy * config.speed)
         if case let .move(x, y)? = ops.last { ops[ops.count - 1] = .move(x + px, y + py) } else { ops.append(.move(px, py)) }
-        let x = pad.x + px
-        pad = CGPoint(x: min(max(x, 0), config.width), y: min(max(pad.y + py, 0), config.height))
-        let over = config.side == .right ? -x : x - config.width, back = config.side == .right ? -dx : dx
-        if over <= 0 || back < 0 || now - lastPush > 0.5 { push = 0 }
-        if over > 0 && back > 0 { push += over / config.speed; lastPush = now } else { lastPush = now }
-        if push >= config.pushToExit && padButtons.isEmpty { leave("推回 Mac", at: now) }
+        let (x, y) = (pad.x + px, pad.y + py)
+        pad = CGPoint(x: min(max(x, 0), config.width), y: min(max(y, 0), config.height))
+        // How far this movement went past the tablet's edge that faces a display.
+        func over(_ e: Edge) -> Double { switch e { case .right: -x; case .left: x - config.width; case .bottom: -y; case .top: y - config.height } }
+        let edge = contacts.map(\.edge).first { over($0) > 0 && $0.outward(dx, dy) < 0 }
+        if edge == nil || edge != pushEdge || now - lastPush > 0.5 { push = 0 }
+        lastPush = now; pushEdge = edge
+        guard let edge else { return }
+        push += over(edge) / config.speed
+        guard push >= config.pushToExit, padButtons.isEmpty else { return }
+        // The position is an estimate: go to the nearest place that touches rather than refuse.
+        let at = desktop(edge)
+        door = contacts.filter { $0.edge == edge }.min { max($0.lo - at, at - $0.hi, 0) < max($1.lo - at, at - $1.hi, 0) }
+        leave("推回 Mac", at: now)
     }
 
     // MARK: - Keys

@@ -6,13 +6,26 @@ func check(_ ok: Bool, _ what: String, line: Int = #line) { if !ok { failures +=
 /// Drives the engine on a fake clock against a fake tablet.
 struct Rig {
     var e = Engine(), t = 100.0, sent: [Report] = [], radio = true
-    init(_ side: Side = .right) { e.config.side = side; e.displays = [CGRect(x: 0, y: 0, width: 2560, height: 1440)]; e.available = true }
+    var edge = Edge.right
+    static let main = CGRect(x: 0, y: 0, width: 2560, height: 1440), size = Layout.tile(width: 3504, height: 2190)
+    /// The tablet centred on one side of the display.
+    static func beside(_ e: Edge) -> CGRect {
+        let (w, h) = (size.width, size.height)
+        return switch e { case .right: CGRect(x: 2560, y: (1440 - h) / 2, width: w, height: h); case .left: CGRect(x: -w, y: (1440 - h) / 2, width: w, height: h)
+            case .bottom: CGRect(x: (2560 - w) / 2, y: 1440, width: w, height: h); case .top: CGRect(x: (2560 - w) / 2, y: -h, width: w, height: h) }
+    }
+    init(_ edge: Edge = .right, tile: CGRect? = nil, displays: [CGRect] = [Rig.main]) { self.edge = edge; e.arrange(tile: tile ?? Rig.beside(edge), displays: displays); e.available = true }
     mutating func wait(_ s: Double) { for _ in 0..<max(1, Int((s / 0.01).rounded())) { t += 0.01; pump() } }
     mutating func pump() { let ok = radio; var out: [Report] = []; e.pump(at: t) { if ok { out.append($0) }; return ok }; sent += out }
     @discardableResult mutating func move(_ dx: Double, _ dy: Double, x: Double = 2559, y: Double = 720, drag: Bool = false) -> Bool { let s = e.handle(.motion(dx: dx, dy: dy, x: x, y: y, dragging: drag), at: t); wait(0.01); return s }
     @discardableResult mutating func key(_ u: UInt8, _ d: Bool, again: Bool = false) -> Bool { let s = e.handle(.key(u, down: d, repeated: again), at: t); wait(0.01); return s }
     @discardableResult mutating func button(_ i: Int, _ d: Bool) -> Bool { let s = e.handle(.button(i, down: d), at: t); wait(0.01); return s }
-    mutating func enter(y: Double = 720, drag: Bool = false) { for _ in 0..<5 { move(e.config.side == .right ? 10 : -10, 0, x: e.config.side == .right ? 2559 : 0, y: y, drag: drag) }; wait(0.3) }
+    /// Push against the display edge at a point given as a fraction along the tablet.
+    mutating func enter(_ f: Double = 0.5, drag: Bool = false, times: Int = 5) {
+        let t = e.tile, x = [Edge.left: 0, .right: 2559.5][edge] ?? t.minX + f * t.width, y = [Edge.top: 0, .bottom: 1439.5][edge] ?? t.minY + f * t.height
+        let (dx, dy) = [Edge.left: (-10.0, 0.0), .right: (10, 0), .top: (0, -10), .bottom: (0, 10)][edge]!
+        for _ in 0..<times { move(dx, dy, x: x, y: y, drag: drag) }; wait(0.3)
+    }
     var lastKeys: [UInt8]? { sent.last { $0.id == 1 }?.bytes }
     var lastButtons: UInt8? { sent.last { $0.id == 2 }?.bytes[0] }
     /// Total counts sent, ignoring the slam and the placement.
@@ -29,15 +42,40 @@ struct Rig {
     r = Rig(); for _ in 0..<9 { r.move(50, 0, x: 1200) }; check(!r.e.remote, "mid-screen motion never crosses")
     r = Rig(); r.button(0, true); r.enter(drag: true); check(!r.e.remote, "a drag never crosses"); r.enter(); check(r.e.remote, "a missed release does not block crossing for good")
     r = Rig(); r.e.available = false; r.enter(); check(!r.e.remote, "no crossing while the tablet is away")
-    r = Rig(); r.e.displays.append(CGRect(x: 2560, y: 0, width: 1920, height: 1080)); r.enter(y: 500); check(!r.e.remote, "an inner edge between displays never crosses")
-    r = Rig(); r.e.displays.append(CGRect(x: 2560, y: 0, width: 1920, height: 1080)); r.enter(y: 1300); check(r.e.remote, "but crosses below the shorter display")
+    r = Rig(); for _ in 0..<9 { r.move(20, 0, y: 200) }; check(!r.e.remote, "above the tablet the edge stays solid"); for _ in 0..<9 { r.move(20, 0, y: 1210) }; check(!r.e.remote, "below it too"); for _ in 0..<9 { r.move(0, 20, x: 1200, y: 1439.5) }; check(!r.e.remote, "and so do the other edges")
 
-    // Entering: slam to the corner, wait, then one jump to the matching height.
-    r = Rig(); r.enter(y: 360); check(r.e.remote && r.e.takeChanges() == [.entered], "entered")
-    check(r.sent[0] == .mouse(0, -32000, -32000), "slam first"); check(r.sent[1] == .mouse(0, 4, Int((547.5 / Acceleration.slowGain).rounded())), "then a quarter down: \(r.sent[1])")
+    // Entering: slam to a corner, wait, then one jump to the matching point; and back out at the same point, on every edge.
+    let px = { (p: Double) in Int((p / Acceleration.slowGain).rounded()) }
+    for (edge, slam, jump, back, home) in [
+        (Edge.right, (-32000, -32000), (4, px(2190 * 0.25)), (-10.0, 0.0), CGPoint(x: 2557, y: Rig.beside(.right).minY + 0.25 * 973)),
+        (.left, (32000, -32000), (-4, px(2190 * 0.25)), (10, 0), CGPoint(x: 2, y: Rig.beside(.left).minY + 0.25 * 973)),
+        (.bottom, (-32000, -32000), (px(3504 * 0.25), 4), (0, -10), CGPoint(x: Rig.beside(.bottom).minX + 0.25 * 1557, y: 1437)),
+        (.top, (-32000, 32000), (px(3504 * 0.25), -4), (0, 10), CGPoint(x: Rig.beside(.top).minX + 0.25 * 1557, y: 2))] {
+        r = Rig(edge); r.enter(0.25); check(r.e.remote && r.e.takeChanges() == [.entered], "\(edge): entered")
+        check(r.sent[0] == .mouse(0, slam.0, slam.1), "\(edge): slam first"); check(r.sent[1] == .mouse(0, jump.0, jump.1), "\(edge): then the jump, got \(r.sent[1]) want \(jump)")
+        for _ in 0..<5 { r.move(back.0, back.1) }; check(r.e.remote, "\(edge): a small push back stays"); for _ in 0..<3 { r.move(back.0, back.1) }; check(!r.e.remote, "\(edge): pushed back")
+        if case let .left(x, y, _)? = r.e.takeChanges().last { check(hypot(x - home.x, y - home.y) < 2, "\(edge): back at \(x),\(y), want \(home)") } else { check(false, "left event") }
+    }
     r = Rig(); while !r.e.remote { r.move(10, 0) }; r.wait(0.1); check(r.sent.count == 1, "nothing but the slam for the first 0.1 s"); r.wait(0.1); check(r.sent.count == 2, "then the placement")
     r = Rig(); r.key(0x04, true); r.enter(); check(r.key(0x04, true) && r.lastKeys?[2] == 4, "a missed release does not leak the next press to the Mac"); check(r.key(0x04, false) && r.lastKeys?[2] == 0, "and its release goes to the tablet too")
-    r = Rig(.left); r.enter(); check(r.e.remote && r.sent[0] == .mouse(0, 32000, -32000) && r.sent[1].bytes[1] == 0xFC, "left side enters at the tablet's right edge")
+
+    // Only the touching stretch is a door, but the way back never refuses.
+    r = Rig(tile: CGRect(x: 2560, y: 1200, width: 1557, height: 973)); r.enter(0.1); check(r.e.remote && abs(r.e.pad.y - 219) < 2, "hanging below: enters near the tablet's top")
+    r.move(50, 400); r.wait(0.1); for _ in 0..<3 { r.move(-60, 0) }; check(!r.e.remote, "returns from below the overlap"); if case let .left(x, y, _)? = r.e.takeChanges().last { check(x == 2557 && y == 1439, "to the nearest touching point: \(x),\(y)") }
+    let two = [Rig.main, CGRect(x: 2560, y: 0, width: 1920, height: 1080)]
+    r = Rig(.bottom, tile: CGRect(x: 1800, y: 1440, width: 1557, height: 973), displays: two); check(r.e.contacts.count == 1, "below the taller display only"); r.enter(0.2); check(r.e.remote, "crosses from it")
+    r = Rig(tile: CGRect(x: 2560, y: 1080, width: 1557, height: 973), displays: two); check(r.e.contacts.map(\.edge) == [.right, .bottom], "in the corner between two displays both sides are doors")
+    r.enter(0.1); r.move(500, 0); for _ in 0..<12 { r.move(0, -20) }; check(!r.e.remote, "in through one, out through the other"); if case let .left(x, y, _)? = r.e.takeChanges().last { check(x > 3000 && y == 1077, "onto the second display: \(x),\(y)") }
+
+    // Arranging: whatever is dropped where, the tablet touches a display, overlaps none, and stays put when snapped again.
+    let near = Layout.snap(CGRect(x: 2500, y: 245, width: 1557, height: 973), [Rig.main]); check(near == Rig.beside(.right), "dropped near the middle of the right side: \(near)")
+    check(Layout.snap(CGRect(x: 2600, y: 20, width: 1557, height: 973), [Rig.main]).minY == 0, "lines up with the top corner"); check(Layout.snap(CGRect(x: 600, y: 1300, width: 1557, height: 973), [Rig.main]).minY == 1440, "below")
+    for _ in 0..<20000 {
+        var ds = [Rig.main]; if Bool.random() { ds.append(CGRect(x: 2560, y: Double(Int.random(in: -900...1300)), width: 1920, height: 1080)) }; if Bool.random() { ds.append(CGRect(x: -1512, y: Double(Int.random(in: -900...1300)), width: 1512, height: 982)) }
+        let t = CGRect(origin: CGPoint(x: Double.random(in: -5000...6000), y: Double.random(in: -4000...4000)), size: Bool.random() ? Rig.size : CGSize(width: Rig.size.height, height: Rig.size.width)), s = Layout.snap(t, ds)
+        let ok = !Layout.contacts(s, ds).isEmpty && !ds.contains { $0.intersects(s.insetBy(dx: 0.5, dy: 0.5)) } && s.size == t.size
+        check(ok, "dropped at \(t) with \(ds): \(s)"); let again = Layout.snap(s, ds); check(hypot(again.minX - s.minX, again.minY - s.minY) < Layout.magnet, "stays: \(s) → \(again)"); if failures > 5 { break }
+    }
 
     // Motion: swallowed, nothing lost, 2.25 px per point.
     r = Rig(); r.enter(); var i = r.sent.count; for _ in 0..<200 { check(r.move(1, 0.5), "swallowed") }; r.wait(0.05)
@@ -45,9 +83,8 @@ struct Rig {
     i = r.sent.count; r.radio = false; for _ in 0..<20 { r.move(1, 0) }; r.radio = true; r.wait(0.1); d = r.travel(from: i); check(d.0 > 15 && d.0 < 25, "motion survives a busy radio: \(d)")
 
     // Returning: only after pushing past the tablet's near edge.
-    r = Rig(); r.enter(); r.move(100, 0); r.wait(0.1); r.move(-90, 0); check(r.e.remote, "still inside"); r.move(-50, 0); check(r.e.remote, "at the edge, small push"); r.move(-60, 0)
-    check(!r.e.remote, "pushed back"); if case let .left(x, y, _)? = r.e.takeChanges().last { check(x == 2557 && abs(y - 720) < 2, "back at the same height: \(x),\(y)") } else { check(false, "left event") }
-    r = Rig(.left); r.enter(); r.move(200, 0); check(!r.e.remote, "left side returns to the right")
+    r = Rig(); r.enter(); r.move(100, 0); r.wait(0.1); r.move(-90, 0); check(r.e.remote, "still inside"); r.move(-50, 0); check(r.e.remote, "at the edge, small push"); r.move(-60, 0); check(!r.e.remote, "pushed back")
+    r = Rig(); r.enter(); for _ in 0..<40 { r.move(0, -60) }; check(r.e.remote, "the far edges are walls")
     r = Rig(); r.enter(); r.button(0, true); r.move(-500, 0); check(r.e.remote, "a drag on the tablet does not return"); r.button(0, false)
 
     // Keys: Command → Ctrl, nothing stuck on either side.
@@ -71,12 +108,12 @@ struct Rig {
     // Random input: whatever happens, after leaving nothing is held on the tablet and the Mac sees matching presses and releases.
     var rng = SystemRandomNumberGenerator()
     for _ in 0..<3000 {
-        var r = Rig(), held = Set<UInt8>(), mac = Set<UInt8>(), hb = Set<Int>(), mb = Set<Int>()
+        var r = Rig(Edge.allCases.randomElement()!), held = Set<UInt8>(), mac = Set<UInt8>(), hb = Set<Int>(), mb = Set<Int>()
         for _ in 0..<60 { switch Int.random(in: 0..<7, using: &rng) {
             case 0, 1: let u = [UInt8(4), 5, 0xE0, 0xE1, 0xE3].randomElement()!, dn = !held.contains(u); if dn { held.insert(u) } else { held.remove(u) }; if !r.key(u, dn) { if dn { mac.insert(u) } else { check(mac.remove(u) != nil, "Mac sees a release without a press") } }
             case 2: let b = Int.random(in: 0..<3), dn = !hb.contains(b); if dn { hb.insert(b) } else { hb.remove(b) }; if !r.button(b, dn) { if dn { mb.insert(b) } else { check(mb.remove(b) != nil, "Mac sees a button release without a press") } }
-            case 3: r.move(60, 3, drag: !hb.isEmpty)
-            case 4: r.move(-80, -3, drag: !hb.isEmpty)
+            case 3: r.enter(Double.random(in: 0...1), drag: !hb.isEmpty, times: 6)
+            case 4: let s = Double.random(in: -400...400); r.move(s, Double.random(in: -400...400), drag: !hb.isEmpty)
             case 5: r.radio.toggle()
             default: if Bool.random() { r.e.available.toggle() } else { r.wait(0.2) } } }
         for u in held where !r.key(u, false) { check(mac.remove(u) != nil, "final release") }
