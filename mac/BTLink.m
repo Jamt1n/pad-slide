@@ -120,6 +120,18 @@ static NSData *controlReply(uint8_t first) {
   if (_record) { [_record removeServiceRecord]; _record = nil; [self say:@"service record: withdrawn"]; }
 }
 
+- (void)useDevice:(NSString *)name {
+  [self drop:@"switching device"];
+  _name = [name copy]; _peer = nil; _dev = nil; _linkedAt = nil; _retryAt = nil; _failures = 0; _paging = _wasConnected = NO;
+}
+
+- (NSArray<NSString *> *)pairedNames {
+  NSMutableOrderedSet *names = [NSMutableOrderedSet new];
+  for (IOBluetoothDevice *d in [IOBluetoothDevice pairedDevices])
+    if (d.name && (d.deviceClassMajor == kBluetoothDeviceClassMajorPhone || d.deviceClassMajor == kBluetoothDeviceClassMajorComputer)) [names addObject:d.name];
+  return names.array;
+}
+
 - (BOOL)isTarget:(IOBluetoothDevice *)d { return [d.name isEqualToString:_name]; }
 
 - (IOBluetoothDevice *)findTarget {

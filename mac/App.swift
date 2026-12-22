@@ -2,6 +2,7 @@
 import Carbon.HIToolbox
 import Cocoa
 import CoreBluetooth
+import ServiceManagement
 
 func log(_ s: String) {                           // connection and crossing events only, never what is typed
     let f = DateFormatter(); f.dateFormat = "MM-dd HH:mm:ss.SSS"
@@ -33,27 +34,30 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
     private var link: BTLink!, bluetooth: CBCentralManager!, linkStarted = false
     private var tap: CFMachPort?, sender: DispatchSourceTimer?, activity: NSObjectProtocol?
     private var item: NSStatusItem!, signals: [DispatchSourceSignal] = []
+    private var screens: [Screen] = [], window: ArrangeWindow?
     private var enabled = true, note: String?, permissions = "", sawKey = false
     private var now: Double { ProcessInfo.processInfo.systemUptime }
 
     func applicationDidFinishLaunching(_: Notification) {
         log("--- started")
-        defaults.register(defaults: ["device": "平板", "side": "right", "speed": 2.25, "pointsPerNotch": 40.0, "pushToEnter": 40.0, "pushToExit": 60.0])
-        loadConfig(); readDisplays()
+        defaults.register(defaults: ["device": "平板", "width": 3504.0, "height": 2190.0, "speed": 2.25, "pointsPerNotch": 40.0, "pushToEnter": 40.0, "pushToExit": 60.0])
+        loadConfig(); arrange()
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.menu = NSMenu(); item.menu!.delegate = self
         link = BTLink(deviceName: defaults.string(forKey: "device")!)
         link.log = { log($0) }
         link.onReadyChange = { [weak self] _ in self?.refresh() }
         bluetooth = CBCentralManager(delegate: self, queue: nil, options: [CBCentralManagerOptionShowPowerAlertKey: false])
-        NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in self?.readDisplays(); self?.leave("显示器变化") }
+        NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in self?.leave("显示器变化"); self?.arrange() }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in self?.leave("屏幕休眠") }
         DistributedNotificationCenter.default().addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in self?.leave("锁屏") }
         for s in [SIGTERM, SIGINT] { signal(s, SIG_IGN); let src = DispatchSource.makeSignalSource(signal: s, queue: .main); src.setEventHandler { NSApp.terminate(nil) }; src.resume(); signals.append(src) }
         AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary)
         Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.watch() }
         refresh()
+        if defaults.object(forKey: "tileX") == nil { showArrangement() }
     }
+    func applicationShouldHandleReopen(_: NSApplication, hasVisibleWindows _: Bool) -> Bool { showArrangement(); return false }
 
     func applicationWillTerminate(_: Notification) { leave("退出"); pump(); link.stop(); log("stopped") }
 
@@ -66,14 +70,39 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
     // MARK: - State
 
     private func loadConfig() {
-        engine.config.side = Side(rawValue: defaults.string(forKey: "side")!) ?? .right
+        engine.config.width = max(320, defaults.double(forKey: "width")); engine.config.height = max(320, defaults.double(forKey: "height"))
         engine.config.speed = defaults.double(forKey: "speed"); engine.config.pointsPerNotch = max(1, defaults.double(forKey: "pointsPerNotch"))
         engine.config.pushToEnter = defaults.double(forKey: "pushToEnter"); engine.config.pushToExit = defaults.double(forKey: "pushToExit")
     }
 
-    private func readDisplays() {
+    /// Put the tablet at the saved place, or the nearest one that fits the displays present now. The saved place is kept,
+    /// so a display that comes back finds the tablet where it was.
+    private func arrange() {
         var ids = [CGDirectDisplayID](repeating: 0, count: 16), n: UInt32 = 0
-        CGGetActiveDisplayList(16, &ids, &n); engine.displays = ids.prefix(Int(n)).map(CGDisplayBounds)
+        CGGetActiveDisplayList(16, &ids, &n)
+        let names = Dictionary(NSScreen.screens.map { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID ?? 0, $0.localizedName) }, uniquingKeysWith: { a, _ in a })
+        screens = ids.prefix(Int(n)).map { Screen(frame: CGDisplayBounds($0), name: names[$0] ?? "显示器", main: CGDisplayIsMain($0) != 0) }
+        guard let first = screens.first(where: \.main) ?? screens.first else { return }
+        let size = Layout.tile(width: engine.config.width, height: engine.config.height), saved = defaults.object(forKey: "tileX") != nil
+        let origin = saved ? CGPoint(x: defaults.double(forKey: "tileX"), y: defaults.double(forKey: "tileY")) : CGPoint(x: first.frame.maxX, y: first.frame.midY - size.height / 2)
+        engine.arrange(tile: Layout.snap(CGRect(origin: origin, size: size), screens.map(\.frame)), displays: screens.map(\.frame))
+        window?.view.screens = screens; window?.view.tile = engine.tile
+    }
+
+    private func showArrangement() {
+        if window == nil {
+            let w = ArrangeWindow(); window = w
+            w.view.moved = { [weak self] r in guard let self else { return }; self.defaults.set(r.minX, forKey: "tileX"); self.defaults.set(r.minY, forKey: "tileY"); self.arrange(); log("arranged: \(self.engine.contacts.map { "\($0.edge) \(Int($0.lo))-\(Int($0.hi))" })") }
+            w.pickDevice = { [weak self] name in guard let self, name != self.defaults.string(forKey: "device") else { return }; self.leave("换平板"); self.pump(); self.defaults.set(name, forKey: "device"); self.link.useDevice(name); self.updateWindow() }
+            w.resized = { [weak self] a, b in guard let self else { return }; self.leave("改分辨率"); self.defaults.set(a, forKey: "width"); self.defaults.set(b, forKey: "height"); self.loadConfig(); self.arrange(); self.updateWindow() }
+        }
+        arrange(); updateWindow(); window!.show()
+    }
+
+    private var statusText: String { note ?? (!enabled ? "已暂停" : link.ready ? "平板已连接" : "等待平板连接：在平板的蓝牙设置里和这台 Mac 配对，并保持蓝牙打开") }
+    private func updateWindow() {
+        let device = defaults.string(forKey: "device")!, paired = link.pairedNames()
+        window?.update(names: paired.contains(device) ? paired : [device] + paired, device: device, width: engine.config.width, height: engine.config.height, status: statusText)
     }
 
     /// Twice a second: start the tap once allowed, and never let keys leak into a password field.
@@ -85,6 +114,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
         if secure, engine.remote { leave("Mac 正在输入密码") }
         let text = tap == nil ? "等待「辅助功能」权限" : secure ? "有程序正独占键盘（密码框），暂不能滑过去" : nil
         if text != note { note = text; refresh() }
+        if window?.visible == true { updateWindow() }
     }
 
     private func refresh() {
@@ -181,17 +211,23 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
             let i = NSMenuItem(title: title, action: action, keyEquivalent: ""); i.target = self; i.state = on ? .on : .off; i.representedObject = value; (m ?? menu).addItem(i)
         }
         func submenu(_ title: String, _ fill: (NSMenu) -> Void) { let i = NSMenuItem(title: title, action: nil, keyEquivalent: ""); i.submenu = NSMenu(); fill(i.submenu!); menu.addItem(i) }
-        add(note ?? (!enabled ? "已暂停" : link.ready ? "平板已连接，鼠标推过屏幕\(engine.config.side == .right ? "右" : "左")边缘即可" : "等待平板连接…"), nil)
+        let words = [Edge.left: "左", .right: "右", .top: "上", .bottom: "下"]
+        add(note ?? (!enabled ? "已暂停" : link.ready ? "平板已连接，鼠标推过屏幕\(engine.contacts.first.map { words[$0.edge]! } ?? "")边缘即可" : "等待平板连接…"), nil)
         menu.addItem(.separator())
         add("启用滑屏", #selector(toggle), on: enabled)
-        submenu("平板的位置") { m in for (t, v) in [("屏幕右侧", "right"), ("屏幕左侧", "left")] { add(t, #selector(setSide), on: engine.config.side.rawValue == v, value: v, to: m) } }
+        add("排列…", #selector(openArrangement))
         submenu("指针速度") { m in for (t, v) in [("慢", 1.6), ("中", 2.25), ("快", 3.0)] { add(t, #selector(setSpeed), on: engine.config.speed == v, value: v, to: m) } }
         menu.addItem(.separator())
+        add("登录时启动", #selector(toggleLogin), on: SMAppService.mainApp.status == .enabled)
         add("卡住时：连按三下左 Ctrl 回到 Mac", nil)
         add("退出", #selector(quit))
     }
     @objc private func toggle() { enabled.toggle(); refresh() }
-    @objc private func setSide(_ i: NSMenuItem) { defaults.set(i.representedObject, forKey: "side"); loadConfig() }
+    @objc private func openArrangement() { showArrangement() }
+    @objc private func toggleLogin() {
+        do { if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() } else { try SMAppService.mainApp.register() } } catch { log("login item: \(error)") }
+        if SMAppService.mainApp.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+    }
     @objc private func setSpeed(_ i: NSMenuItem) { defaults.set(i.representedObject, forKey: "speed"); loadConfig() }
     @objc private func quit() { NSApp.terminate(nil) }
 }

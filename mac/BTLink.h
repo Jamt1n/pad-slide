@@ -8,6 +8,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy, nullable) void (^onReadyChange)(BOOL ready);
 /// Only a paired device with exactly this name is ever contacted.
 - (instancetype)initWithDeviceName:(NSString *)name;
+/// Switch to another paired device.
+- (void)useDevice:(NSString *)name;
+/// Paired phones, tablets and computers.
+- (NSArray<NSString *> *)pairedNames;
 - (void)start;
 - (void)stop;
 /// Payload without the report ID. NO = not connected or the radio queue is full (nothing was sent).

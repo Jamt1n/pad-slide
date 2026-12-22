@@ -32,7 +32,43 @@ struct Rig {
     func travel(from i: Int) -> (Int, Int) { sent[i...].filter { $0.id == 2 }.reduce((0, 0)) { a, r in (a.0 + Int(Int16(bitPattern: UInt16(r.bytes[1]) | UInt16(r.bytes[2]) << 8)), a.1 + Int(Int16(bitPattern: UInt16(r.bytes[3]) | UInt16(r.bytes[4]) << 8))) } }
 }
 
+/// Random sessions written as "input TAB what the engine did", replayed by ../win to prove its copy behaves the same.
+func writeTrace(_ path: String) {
+    var seed: UInt64 = 7, out = ""
+    func rnd(_ n: Int) -> Int { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return Int((seed >> 33) % UInt64(n)) }
+    func real(_ a: Double, _ b: Double) -> Double { a + (b - a) * Double(rnd(1_000_000)) / 1_000_000 }
+    func f(_ r: CGRect) -> String { "\(r.minX) \(r.minY) \(r.width) \(r.height)" }
+    func g(_ v: Double...) -> String { v.map { String(format: "%.3f", $0 == 0 ? 0 : $0) }.joined(separator: " ") }
+    let layouts = [[Rig.main], [Rig.main, CGRect(x: 2560, y: 0, width: 1920, height: 1080)], [CGRect(x: -1512, y: 300, width: 1512, height: 982), Rig.main, CGRect(x: 400, y: -1080, width: 1920, height: 1080)]]
+    for _ in 0..<400 {
+        let ds = layouts[rnd(3)], drop = CGRect(origin: CGPoint(x: real(-4000, 5000), y: real(-3000, 3000)), size: Rig.size), tile = Layout.snap(drop, ds)
+        out += "snap \(f(drop)) \(ds.map(f).joined(separator: " "))\t\(g(tile.minX, tile.minY))\n"
+        var e = Engine(), t = 100.0; e.arrange(tile: tile, displays: ds); e.available = true
+        out += "new \(f(tile)) \(ds.map(f).joined(separator: " "))\t\(e.contacts.map { "\($0.edge.rawValue) " + g($0.lo, $0.hi) }.joined(separator: " "))\n"
+        for _ in 0..<150 {
+            t += Double(rnd(40)) / 1000
+            var line = "", r = false, sent = ""
+            switch rnd(10) {
+            case 0, 1, 2:
+                let c = e.contacts[rnd(e.contacts.count)], at = real(c.lo - 60, c.hi + 60), p = c.edge.position(in: c.display) - (c.edge == .right || c.edge == .bottom ? 0.5 : 0), m = Double(rnd(60)), o = Double(rnd(9) - 4)
+                let (x, y) = c.edge.vertical ? (p, at) : (at, p), s = c.edge == .left || c.edge == .top ? -m : m, (dx, dy) = c.edge.vertical ? (s, o) : (o, s)
+                line = "m \(dx) \(dy) \(x) \(y) 0 \(t)"; r = e.handle(.motion(dx: dx, dy: dy, x: x, y: y, dragging: false), at: t)
+            case 3, 4: let (dx, dy, g) = (real(-300, 300), real(-300, 300), rnd(4) == 0); line = "m \(dx) \(dy) 1200 700 \(g ? 1 : 0) \(t)"; r = e.handle(.motion(dx: dx, dy: dy, x: 1200, y: 700, dragging: g), at: t)
+            case 5: let (b, d) = (rnd(3), rnd(2) == 0); line = "b \(b) \(d ? 1 : 0) \(t)"; r = e.handle(.button(b, down: d), at: t)
+            case 6: let (k, d, a) = ([UInt8(4), 5, 0xE0, 0xE1, 0xE3, 0xE7][rnd(6)], rnd(2) == 0, rnd(5) == 0); line = "k \(k) \(d ? 1 : 0) \(a ? 1 : 0) \(t)"; r = e.handle(.key(k, down: d, repeated: a), at: t)
+            case 7: let (v, h) = (real(-90, 90), real(-90, 90)); line = "s \(v) \(h) \(t)"; r = e.handle(.scroll(v: v, h: h), at: t)
+            case 8 where rnd(12) == 0: let on = rnd(3) > 0; line = "a \(on ? 1 : 0)"; e.available = on
+            default: let ok = rnd(8) > 0; line = "p \(ok ? 1 : 0) \(t)"; e.pump(at: t) { if ok { sent += " \($0.id):" + $0.bytes.map { String(format: "%02x", $0) }.joined() }; return ok }
+            }
+            let moves = e.takeChanges().map { c -> String in if case let .left(x, y, _) = c { return " L " + g(x, y) }; return " E" }.joined()
+            out += "\(line)\t\(r ? 1 : 0) \(e.remote ? 1 : 0)\(moves)\(sent)\n"
+        }
+    }
+    try! out.write(toFile: path, atomically: true, encoding: .utf8)
+}
+
 @main struct Tests { static func main() {
+    if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--trace" { writeTrace(CommandLine.arguments[2]); exit(0) }
     // Acceleration: the inverse undoes the curve everywhere, and slow motion is the measured 2.04 px/count.
     for p in stride(from: 50.0, through: 30000, by: 250) { let v = Acceleration.counts(pixelsPerSecond: p); check(abs(Acceleration.pixels(countsPerSecond: v) - p) < 0.01 * p, "inverse at \(p) px/s") }
     check(abs(Acceleration.pixels(countsPerSecond: 333) / 333 - 2.0416) < 0.001, "slow gain")
