@@ -47,6 +47,6 @@ usage 'PadSlide acts as a Bluetooth keyboard and mouse for your tablet.' > $APP/
 usage '让平板把这台 Mac 当成蓝牙键盘和鼠标。' > $APP/Contents/Resources/zh-Hans.lproj/InfoPlist.strings
 codesign --force --sign "${SIGN_ID:--}" --identifier local.padslide.app $APP
 [ "${1:-}" = dmg ] || exit 0
-mkdir -p ../dist build/dmg; ditto $APP build/dmg/PadSlide.app; ln -sfn /Applications build/dmg/Applications; cp Install.txt 安装说明.txt build/dmg/
+mkdir -p ../dist build/dmg; ditto $APP build/dmg/PadSlide.app; ln -sfn /Applications build/dmg/Applications; cp Install.txt 安装说明.txt build/dmg/; ditto ../licenses build/dmg/licenses
 hdiutil create -quiet -ov -volname PadSlide -srcfolder build/dmg -format UDZO "../dist/PadSlide-$VERSION-mac.dmg"
 ls -l ../dist
