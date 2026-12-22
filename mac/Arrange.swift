@@ -60,6 +60,7 @@ final class ArrangeView: NSView {
 final class ArrangeWindow: NSObject, NSTextFieldDelegate {
     let view = ArrangeView()
     private let window: NSWindow, devices = NSPopUpButton(), width = NSTextField(), height = NSTextField(), status = NSTextField(labelWithString: "")
+    private static let choose = "选择平板…"          // shown until the user picks one: a paired phone must never get the keyboard by itself
     var pickDevice: ((String) -> Void)?, resized: ((Double, Double) -> Void)?
 
     override init() {
@@ -82,13 +83,15 @@ final class ArrangeWindow: NSObject, NSTextFieldDelegate {
 
     var visible: Bool { window.isVisible }
     func show() { NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil); window.makeFirstResponder(nil) }
-    func update(names: [String], device: String, width w: Double, height h: Double, status text: String) {
+    /// `names` are the paired devices macOS reports; `device` is the chosen one, or empty.
+    func update(names paired: [String], device: String, width w: Double, height h: Double, status text: String) {
+        let shown = device.isEmpty ? Self.choose : device, names = paired.contains(shown) ? paired : [shown] + paired
         if devices.itemTitles != names { devices.removeAllItems(); names.forEach { devices.menu!.addItem(NSMenuItem(title: $0, action: nil, keyEquivalent: "")) } }
-        if devices.titleOfSelectedItem != device { devices.selectItem(withTitle: device) }
+        if devices.titleOfSelectedItem != shown { devices.selectItem(withTitle: shown) }
         if width.currentEditor() == nil { width.doubleValue = w }; if height.currentEditor() == nil { height.doubleValue = h }
-        if view.tileName != device { view.tileName = device }; if status.stringValue != text { status.stringValue = text }
+        let label = device.isEmpty ? "平板" : device; if view.tileName != label { view.tileName = label }; if status.stringValue != text { status.stringValue = text }
     }
-    @objc private func picked() { if let t = devices.titleOfSelectedItem { pickDevice?(t) } }
+    @objc private func picked() { if let t = devices.titleOfSelectedItem, t != Self.choose { pickDevice?(t) } }
     @objc private func swap() { resized?(height.doubleValue, width.doubleValue) }
     func controlTextDidEndEditing(_: Notification) { if width.doubleValue >= 320, height.doubleValue >= 320 { resized?(width.doubleValue, height.doubleValue) } }
 }

@@ -14,7 +14,7 @@
 | 权限 | 蓝牙、辅助功能 | 无 |
 | 验证到哪 | macOS 26.6 + 一台 Android 16 平板实测可用 | **还没在真的 Windows 电脑上跑过**，只在 Wine 里测过界面和滑动逻辑 |
 
-指针速度按这台测试平板校准，换别的设备可能不准。控制另一台电脑没有测过。
+指针速度按这台测试平板校准，换别的设备可能不准，可以在菜单里调。控制另一台电脑没有测过。
 
 ## 安装
 
@@ -32,11 +32,11 @@
 都在 Mac 上完成，需要 Xcode。先编 Mac 版，Windows 版会用它的录制来核对两边逻辑一致。
 
 ```sh
-sh mac/build.sh dmg      # 测试、编译、签名，生成 dist/PadSlide-0.2-mac.dmg
+sh mac/build.sh dmg      # 测试、编译、签名，生成 dist/PadSlide-0.3-mac.dmg
 
 brew install mingw-w64
 rustup target add x86_64-pc-windows-gnu
-sh win/build.sh          # 生成 dist/PadSlide-0.2-windows.zip
+sh win/build.sh          # 生成 dist/PadSlide-0.3-windows.zip
 ```
 
 Mac 的权限跟着签名走。钥匙串里有 Apple Development 证书时会自动用它；没有就用临时签名，每次重编后要重新授权。证书签名里带有 Apple 账号邮箱，要发给别人时用 `SIGN_ID=- sh mac/build.sh dmg`。

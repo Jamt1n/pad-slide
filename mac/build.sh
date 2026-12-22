@@ -3,7 +3,7 @@
 # macOS ties the permissions to the signature, so the same identity is used every time.
 set -eu
 cd "$(dirname "$0")"
-VERSION=0.2
+VERSION=0.3
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 SIGN_ID=${SIGN_ID:-$(security find-identity -v -p codesigning | awk '/Apple Development/ {print $2; exit}')}
 APP=build/PadSlide.app

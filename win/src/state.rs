@@ -33,7 +33,7 @@ pub struct Settings { pub device: String, pub width: f64, pub height: f64, pub s
 impl Settings {
     fn path() -> PathBuf { PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("PadSlide").join("settings.txt") }
     fn load() -> Settings {
-        let mut s = Settings { device: String::new(), width: 3504.0, height: 2190.0, speed: 2.25, tile: None };
+        let mut s = Settings { device: String::new(), width: 1920.0, height: 1200.0, speed: 2.25, tile: None };
         let (mut x, mut y) = (None, None);
         for line in std::fs::read_to_string(Self::path()).unwrap_or_default().lines() {
             let Some((k, v)) = line.split_once('=') else { continue };

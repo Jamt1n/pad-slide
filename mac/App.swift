@@ -40,7 +40,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
 
     func applicationDidFinishLaunching(_: Notification) {
         log("--- started")
-        defaults.register(defaults: ["device": "平板", "width": 3504.0, "height": 2190.0, "speed": 2.25, "pointsPerNotch": 40.0, "pushToEnter": 40.0, "pushToExit": 60.0])
+        defaults.register(defaults: ["device": "", "width": 1920.0, "height": 1200.0, "speed": 2.25, "pointsPerNotch": 40.0, "pushToEnter": 40.0, "pushToExit": 60.0])
         loadConfig(); arrange()
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.menu = NSMenu(); item.menu!.delegate = self
@@ -55,7 +55,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
         AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary)
         Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.watch() }
         refresh()
-        if defaults.object(forKey: "tileX") == nil { showArrangement() }
+        if defaults.object(forKey: "tileX") == nil || defaults.string(forKey: "device")!.isEmpty { showArrangement() }
     }
     func applicationShouldHandleReopen(_: NSApplication, hasVisibleWindows _: Bool) -> Bool { showArrangement(); return false }
 
@@ -99,10 +99,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
         arrange(); updateWindow(); window!.show()
     }
 
-    private var statusText: String { note ?? (!enabled ? "已暂停" : link.ready ? "平板已连接" : "等待平板连接：在平板的蓝牙设置里和这台 Mac 配对，并保持蓝牙打开") }
+    private var statusText: String { note ?? (!enabled ? "已暂停" : link.ready ? "平板已连接" : defaults.string(forKey: "device")!.isEmpty ? "先在平板的蓝牙设置里和这台 Mac 配对，再到排列窗口里选中它" : "等待平板连接：在平板的蓝牙设置里和这台 Mac 配对，并保持蓝牙打开") }
     private func updateWindow() {
-        let device = defaults.string(forKey: "device")!, paired = link.pairedNames()
-        window?.update(names: paired.contains(device) ? paired : [device] + paired, device: device, width: engine.config.width, height: engine.config.height, status: statusText)
+        window?.update(names: link.pairedNames(), device: defaults.string(forKey: "device")!, width: engine.config.width, height: engine.config.height, status: statusText)
     }
 
     /// Twice a second: start the tap once allowed, and never let keys leak into a password field.
