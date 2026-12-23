@@ -136,4 +136,6 @@ sh win/build.sh                  # 测试、编译，在 dist/ 生成 .zip
 - [BlueShare](https://github.com/giagar5/BlueShare)（Apache-2.0）：Windows 版蓝牙服务的结构
 - [windows-ble-hid](https://github.com/abhishek-raj/windows-ble-hid)（MIT）：Windows 版的发送节奏和连接检查
 
-它们的许可证在 [licenses/](licenses/) 里。
+## 许可证
+
+PadSlide 用 [MIT 许可证](LICENSE)发布。致谢里的项目仍按各自的许可证，原文在 [licenses/](licenses/) 里。

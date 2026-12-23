@@ -2,6 +2,7 @@
 name = "padslide"
 version = "0.4.0"
 edition = "2024"
+license = "MIT"
 
 [features]
 fake = []            # no Bluetooth: pretend a tablet is connected and write the reports to the log (for testing the rest)

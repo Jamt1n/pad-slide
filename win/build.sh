@@ -25,5 +25,6 @@ Z="../dist/PadSlide-$V-windows.zip"; [ ! -f "$Z" ] || mv "$Z" target/previous.zi
 python3 -c 'import sys,zipfile
 z=zipfile.ZipFile(sys.argv[1],"w",zipfile.ZIP_DEFLATED)
 for f in ("PadSlide.exe","Guide.txt","使用说明.txt"): z.write("target/PadSlide/"+f,"PadSlide/"+f)
-for f in ("BlueShare-LICENSE.txt","BlueShare-NOTICE.txt","windows-ble-hid-LICENSE.txt"): z.write("../licenses/"+f,"PadSlide/licenses/"+f)' "$Z"
+for f in ("BlueShare-LICENSE.txt","BlueShare-NOTICE.txt","windows-ble-hid-LICENSE.txt"): z.write("../licenses/"+f,"PadSlide/licenses/"+f)
+z.write("../LICENSE","PadSlide/licenses/PadSlide-LICENSE.txt")' "$Z"
 ls -l "$Z"

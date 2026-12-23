@@ -134,4 +134,6 @@ sh win/build.sh                  # tests, builds, and writes the .zip to dist/
 - [BlueShare](https://github.com/giagar5/BlueShare) (Apache-2.0): the layout of the Bluetooth service on Windows
 - [windows-ble-hid](https://github.com/abhishek-raj/windows-ble-hid) (MIT): pacing and connection checks on Windows
 
-Their licences are in [licenses/](licenses/).
+## Licence
+
+PadSlide is released under the [MIT licence](LICENSE). The projects listed under Credits keep their own licences, which are in [licenses/](licenses/).
