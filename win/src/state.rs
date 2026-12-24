@@ -13,6 +13,8 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 pub static ENGINE: LazyLock<Mutex<Engine>> = LazyLock::new(Mutex::default);
 pub static WAKE: Condvar = Condvar::new(); // with ENGINE: there is something to send
+/// The name the tablet shows for this PC.
+pub fn pc_name() -> String { std::env::var("COMPUTERNAME").unwrap_or_default() }
 pub static READY: AtomicBool = AtomicBool::new(false); // the chosen tablet is connected and listening
 pub static ENABLED: AtomicBool = AtomicBool::new(true);
 pub static QUIT: AtomicBool = AtomicBool::new(false);

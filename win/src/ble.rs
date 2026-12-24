@@ -200,7 +200,7 @@ impl Watch {
             if INTERVAL_MS.swap(ms, SeqCst) != ms { log(&format!("connection interval {ms} ms")) }
         }
         set_ready(up && both.contains(&chosen));
-        let pc = std::env::var("COMPUTERNAME").unwrap_or_default();
+        let pc = pc_name();
         set_status(if READY.load(SeqCst) { words::CONNECTED }
             else if let Some(why) = trouble { why }
             else if !on { words::STARTING }

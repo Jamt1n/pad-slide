@@ -241,8 +241,8 @@ fn refresh(h: HWND) {
     let status = lock(&STATUS).clone();
     let (hosts, device, width, height, l) = { let s = lock(&SETTINGS); (lock(&HOSTS).clone(), s.device.clone(), s.width, s.height, s.language) };
     unsafe {
+        let _ = SetDlgItemTextW(h, HINT, &HSTRING::from(if status == words::waiting_to_pair(&pc_name()) { words::PAIR_FIRST } else { words::HINT }.get(l)));
         let _ = SetDlgItemTextW(h, STATUS_LINE, &HSTRING::from(if ENABLED.load(SeqCst) { status } else { words::PAUSED }.get(l)));
-        let _ = SetDlgItemTextW(h, HINT, &HSTRING::from(if device.is_empty() { words::PAIR_FIRST } else { words::HINT }.get(l)));
         let list = item(h, DEVICES);
         if SendMessageW(list, CB_GETDROPPEDSTATE, None, None).0 == 0 { // not while the user is choosing
             SendMessageW(list, CB_RESETCONTENT, None, None);
