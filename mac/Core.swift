@@ -75,7 +75,10 @@ struct Engine {
     private var sentButtons: UInt8 = 0, sentKeys = false   // what the tablet still sees pressed
     private var ctrlTaps: [Double] = [], ctrlAlone = false
     private var lastTime = 0.0, lastMove = 0.0
-    static let settle = 0.16                      // the tablet forgets how fast the last report was after about 0.1 s
+    // The tablet forgets how fast the last report was after about 0.1 s, and the radio may hold a report back for as long.
+    // After a rest the radio sleeps, and waking up takes it another 0.2 s.
+    static let settle = 0.25, slowSettle = 0.4, sleep = 5.0
+    private var settle = Engine.settle, lastSent = -Double.infinity
     /// The bottom right corner: the arrow hangs down and to the right of its tip, so nothing of it is on the screen there.
     static let corner = Report.mouse(0, 32000, 32000)
 
@@ -142,10 +145,10 @@ struct Engine {
             switch op {
             case let .report(r): guard send(r) else { return }; sentKeys = r.bytes.contains { $0 != 0 }
             case let .buttons(m): guard send(.mouse(m, 0, 0)) else { return }; sentButtons = m
-            case .park: guard send(Self.corner) else { return }; parked = now
+            case .park: guard send(Self.corner) else { return }; parked = now; settle = now - lastSent > Self.sleep ? Self.slowSettle : Self.settle
             case let .place(x, y):
                 // After a rest the tablet moves its pointer by exactly the slow gain, however far that is.
-                guard let parked, now - parked >= Self.settle else { return }
+                guard let parked, now - parked >= settle else { return }
                 guard send(.mouse(sentButtons, x, y)) else { return }
                 placed = (x, y, now - parked); self.parked = nil; lastMove = now; moved = true
             case let .wheel(v, h): guard send(.mouse(sentButtons, 0, 0, wheel: v, pan: h)) else { return }
@@ -157,14 +160,14 @@ struct Engine {
                 if ix != 0 || iy != 0 { guard send(.mouse(sentButtons, ix, iy)) else { return } }
                 rest = (cx - Double(ix), cy - Double(iy)); lastMove = now; moved = true
             }
-            ops.removeFirst()
+            ops.removeFirst(); lastSent = now
         }
     }
 
     // MARK: - Crossing
 
     private mutating func tryEnter(_ dx: Double, _ dy: Double, _ x: Double, _ y: Double, _ now: Double) -> Bool {
-        guard available, macButtons.isEmpty, let c = contacts.first(where: { $0.edge.outward(dx, dy) > 0 && $0.touches(x, y) }) else { push = 0; return false }
+        guard available, macButtons.isEmpty, let c = contacts.first(where: { $0.edge.outward(dx, dy) > 0 && $0.touches(x, y) }) else { push = 0; prepare(dx, dy, x, y, now); return false }
         if now - lastPush > 0.3 || c.edge != pushEdge { push = 0 }
         push += c.edge.outward(dx, dy); lastPush = now; pushEdge = c.edge
         guard push >= config.pushToEnter else { return false }
@@ -182,6 +185,13 @@ struct Engine {
         ops.append(.place(counts(pad.x, w), counts(pad.y, h)))
         changes.append(.entered(c.edge))
         return true
+    }
+
+    /// On the way to the tablet: wake the radio, and have the tablet's pointer in its corner, before the crossing needs them.
+    private mutating func prepare(_ dx: Double, _ dy: Double, _ x: Double, _ y: Double, _ now: Double) {
+        guard available, macButtons.isEmpty, ops.isEmpty, parked == nil || now - lastSent > Self.sleep,
+              contacts.contains(where: { $0.edge.outward(dx, dy) > 0 && $0.touches(x, y, reach: 300) }) else { return }
+        ops.append(parked == nil ? .park : .buttons(0))
     }
 
     private mutating func moveOnPad(_ dx: Double, _ dy: Double, _ now: Double) {

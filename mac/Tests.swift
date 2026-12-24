@@ -24,7 +24,7 @@ struct Rig {
     mutating func enter(_ f: Double = 0.5, drag: Bool = false, times: Int = 5) {
         let t = e.tile, x = [Edge.left: 0, .right: 2559.5][edge] ?? t.minX + f * t.width, y = [Edge.top: 0, .bottom: 1439.5][edge] ?? t.minY + f * t.height
         let (dx, dy) = [Edge.left: (-10.0, 0.0), .right: (10, 0), .top: (0, -10), .bottom: (0, 10)][edge]!
-        for _ in 0..<times { move(dx, dy, x: x, y: y, drag: drag) }; wait(0.3)
+        for _ in 0..<times { move(dx, dy, x: x, y: y, drag: drag) }; wait(0.45)
     }
     var lastKeys: [UInt8]? { sent.last { $0.id == 1 }?.bytes }
     var lastButtons: UInt8? { sent.last { $0.id == 2 }?.bytes[0] }
@@ -46,14 +46,14 @@ func writeTrace(_ path: String) {
         var e = Engine(), t = 100.0; e.arrange(tile: tile, displays: ds); e.available = true
         out += "new \(f(tile)) \(ds.map(f).joined(separator: " "))\t\(e.contacts.map { "\($0.edge.rawValue) " + g($0.lo, $0.hi) }.joined(separator: " "))\n"
         for _ in 0..<150 {
-            t += Double(rnd(40)) / 1000
+            t += rnd(40) == 0 ? 6 : Double(rnd(40)) / 1000
             var line = "", r = false, sent = ""
             switch rnd(10) {
             case 0, 1, 2:
                 let c = e.contacts[rnd(e.contacts.count)], at = real(c.lo - 60, c.hi + 60), p = c.edge.position(in: c.display) - (c.edge == .right || c.edge == .bottom ? 0.5 : 0), m = Double(rnd(60)), o = Double(rnd(9) - 4)
                 let (x, y) = c.edge.vertical ? (p, at) : (at, p), s = c.edge == .left || c.edge == .top ? -m : m, (dx, dy) = c.edge.vertical ? (s, o) : (o, s)
                 line = "m \(dx) \(dy) \(x) \(y) 0 \(t)"; r = e.handle(.motion(dx: dx, dy: dy, x: x, y: y, dragging: false), at: t)
-            case 3, 4: let (dx, dy, g) = (real(-300, 300), real(-300, 300), rnd(4) == 0); line = "m \(dx) \(dy) 1200 700 \(g ? 1 : 0) \(t)"; r = e.handle(.motion(dx: dx, dy: dy, x: 1200, y: 700, dragging: g), at: t)
+            case 3, 4: let (dx, dy, g, x) = (real(-300, 300), real(-300, 300), rnd(4) == 0, rnd(2) == 0 ? 1200.0 : 2400.0); line = "m \(dx) \(dy) \(x) 700 \(g ? 1 : 0) \(t)"; r = e.handle(.motion(dx: dx, dy: dy, x: x, y: 700, dragging: g), at: t)
             case 5: let (b, d) = (rnd(3), rnd(2) == 0); line = "b \(b) \(d ? 1 : 0) \(t)"; r = e.handle(.button(b, down: d), at: t)
             case 6: let (k, d, a) = ([UInt8(4), 5, 0xE0, 0xE1, 0xE3, 0xE7][rnd(6)], rnd(2) == 0, rnd(5) == 0); line = "k \(k) \(d ? 1 : 0) \(a ? 1 : 0) \(t)"; r = e.handle(.key(k, down: d, repeated: a), at: t)
             case 7: let (v, h) = (real(-90, 90), real(-90, 90)); line = "s \(v) \(h) \(t)"; r = e.handle(.scroll(v: v, h: h), at: t)
@@ -103,9 +103,12 @@ func writeTrace(_ path: String) {
     }
     // The placement goes out at once when the corner was reached long ago; otherwise it waits, and the movement made meanwhile is kept.
     let push = { (r: inout Rig) in while !r.e.remote { r.move(10, 0) } }, away = { (r: inout Rig) in r.e.leave("test", at: r.t); r.wait(0.02) }
-    r = Rig(); push(&r); r.wait(0.1); check(r.sent == [Engine.corner], "first visit: nothing but the corner for 0.1 s"); r.wait(0.1); check(r.sent.count == 2, "then the placement")
+    r = Rig(); push(&r); r.wait(0.35); check(r.sent == [Engine.corner], "first visit: nothing but the corner while the radio wakes up"); r.wait(0.1); check(r.sent.count == 2, "then the placement")
     away(&r); r.wait(1); var n = r.sent.count; push(&r); check(r.sent.count == n + 1 && r.sent[n].bytes[1...2] == [0, 0x83], "later visits: placed within the same 10 ms")
-    away(&r); n = r.sent.count; push(&r); r.move(4, 0); check(r.sent.count == n, "straight back in: waits, or the tablet would throw the pointer across the screen"); r.wait(0.2); check(r.sent.count == n + 2, "then the placement and the movement")
+    away(&r); n = r.sent.count; push(&r); r.move(4, 0); check(r.sent.count == n, "straight back in: waits, or the tablet would throw the pointer across the screen"); r.wait(0.25); check(r.sent.count == n + 2, "then the placement and the movement")
+    // On the way there the radio is woken and the corner is reached in advance, once.
+    r = Rig(); r.move(9, 0, x: 1900); r.move(9, 0, x: 2400, y: 100); r.move(-9, 0, x: 2400); check(r.sent.isEmpty, "far away, beside the tablet or leaving: nothing"); for _ in 0..<50 { r.move(1, 0, x: 2400) }; check(r.sent == [Engine.corner], "near the edge: the corner"); push(&r); check(r.sent.count == 2, "and the placement follows at once")
+    away(&r); r.wait(6); n = r.sent.count; for _ in 0..<50 { r.move(1, 0, x: 2400) }; check(r.sent[n...] == [Report.mouse(0, 0, 0)], "after a rest: one empty report, which moves nothing"); r.button(0, true); r.wait(6); n = r.sent.count; r.move(1, 0, x: 2400, drag: true); check(r.sent.count == n, "not while dragging")
     for (what, lose) in [("a lost link", { (e: inout Engine) in e.available = false; e.unlink(); e.available = true }), ("a turned tablet", { (e: inout Engine) in e.unpark() })] {
         r = Rig(); r.enter(); away(&r); r.wait(1); lose(&r.e); r.wait(0.1); n = r.sent.count; check(r.e.idle, "\(what): nothing is sent while away"); r.enter(times: 1); check(r.sent[n] == Engine.corner && r.sent.count == n + 2, "\(what): the corner comes first again")
     }

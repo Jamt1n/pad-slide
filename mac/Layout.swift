@@ -17,10 +17,10 @@ enum Edge: Int, CaseIterable {
 /// A stretch where the tablet touches a display.
 struct Contact: Equatable {
     var display: CGRect, edge: Edge, lo: Double, hi: Double
-    /// The pointer is against the edge here.
-    func touches(_ x: Double, _ y: Double) -> Bool {
+    /// The pointer is against the edge here, or at most `reach` away from it.
+    func touches(_ x: Double, _ y: Double, reach: Double = 1.5) -> Bool {
         let (across, along) = edge.vertical ? (x, y) : (y, x)
-        return abs(across - edge.position(in: display)) <= 1.5 && along >= lo && along < hi
+        return abs(across - edge.position(in: display)) <= reach && along >= lo && along < hi
     }
 }
 

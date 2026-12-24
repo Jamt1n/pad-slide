@@ -11,12 +11,11 @@ pub struct Config {
     pub push_to_enter: f64,
     pub push_to_exit: f64,
     pub units_per_notch: f64,
-    pub settle: f64, // the tablet forgets how fast the last report was after about 0.1 s
     pub command_is_ctrl: bool, // left GUI key acts as Ctrl (Mac keyboards)
 }
 
 impl Default for Config {
-    fn default() -> Self { Config { speed: 2.25, width: 3504.0, height: 2190.0, push_to_enter: 1.0, push_to_exit: 8.0, units_per_notch: 40.0, settle: 0.16, command_is_ctrl: true } }
+    fn default() -> Self { Config { speed: 2.25, width: 3504.0, height: 2190.0, push_to_enter: 1.0, push_to_exit: 8.0, units_per_notch: 40.0, command_is_ctrl: true } }
 }
 
 /// Android's pointer acceleration, cancelled on this side. 2.04 px per count when slow (measured on the tablet).
@@ -75,7 +74,14 @@ pub struct Engine {
     sent_buttons: u8, sent_keys: bool, // what the tablet still sees pressed
     ctrl_taps: Vec<f64>, ctrl_alone: bool,
     last_move: f64,
+    settle: f64, last_sent: Option<f64>,
 }
+
+// The tablet forgets how fast the last report was after about 0.1 s, and the radio may hold a report back for as long.
+// After a rest the radio sleeps, and waking up takes it another 0.2 s.
+const SETTLE: f64 = 0.25;
+const SLOW_SETTLE: f64 = 0.4;
+const SLEEP: f64 = 5.0;
 
 impl Engine {
     pub fn remote(&self) -> bool { self.remote }
@@ -148,10 +154,10 @@ impl Engine {
                 Op::Report(r) => { if !send(r.clone()) { return } self.sent_keys = r.bytes.iter().any(|b| *b != 0) }
                 Op::Buttons(m) => { let m = *m; if !send(mouse(m, 0, 0, 0, 0)) { return } self.sent_buttons = m }
                 // The bottom right corner: the arrow hangs down and to the right of its tip, so nothing of it is on the screen there.
-                Op::Park => { if !send(mouse(0, 32000, 32000, 0, 0)) { return } self.parked = Some(now) }
+                Op::Park => { if !send(mouse(0, 32000, 32000, 0, 0)) { return } self.parked = Some(now); self.settle = if self.asleep(now) { SLOW_SETTLE } else { SETTLE } }
                 Op::Place(x, y) => {
                     // After a rest the tablet moves its pointer by exactly the slow gain, however far that is.
-                    if !self.parked.is_some_and(|t| now - t >= self.config.settle) || !send(mouse(self.sent_buttons, *x, *y, 0, 0)) { return }
+                    if !self.parked.is_some_and(|t| now - t >= self.settle) || !send(mouse(self.sent_buttons, *x, *y, 0, 0)) { return }
                     self.parked = None; self.last_move = now; moved = true;
                 }
                 Op::Wheel(v, h) => if !send(mouse(self.sent_buttons, 0, 0, *v, *h)) { return },
@@ -166,16 +172,26 @@ impl Engine {
                     self.rest = (cx - ix, cy - iy); self.last_move = now; moved = true;
                 }
             }
-            self.ops.pop_front();
+            self.ops.pop_front(); self.last_sent = Some(now);
         }
     }
 
+    fn asleep(&self, now: f64) -> bool { self.last_sent.is_none_or(|t| now - t > SLEEP) }
+
     fn try_enter(&mut self, dx: f64, dy: f64, x: f64, y: f64, now: f64) -> bool {
-        let found = self.contacts.iter().copied().find(|c| {
+        let door = |reach: f64| self.contacts.iter().copied().find(|c| {
             let (across, along) = if c.edge.vertical() { (x, y) } else { (y, x) };
-            c.edge.outward(dx, dy) > 0.0 && (across - c.edge.position(&c.display)).abs() <= 1.5 && along >= c.lo && along < c.hi
+            c.edge.outward(dx, dy) > 0.0 && (across - c.edge.position(&c.display)).abs() <= reach && along >= c.lo && along < c.hi
         });
-        let (true, true, Some(c)) = (self.available, self.local_buttons.is_empty(), found) else { self.push = 0.0; return false };
+        let (found, near) = (door(1.5), door(300.0).is_some());
+        let (true, true, Some(c)) = (self.available, self.local_buttons.is_empty(), found) else {
+            self.push = 0.0;
+            // On the way to the tablet: wake the radio, and have the tablet's pointer in its corner, before the crossing needs them.
+            if near && self.available && self.local_buttons.is_empty() && self.ops.is_empty() && (self.parked.is_none() || self.asleep(now)) {
+                self.ops.push_back(if self.parked.is_none() { Op::Park } else { Op::Buttons(0) });
+            }
+            return false
+        };
         if now - self.last_push > 0.3 || self.push_edge != Some(c.edge) { self.push = 0.0 }
         self.push += c.edge.outward(dx, dy); self.last_push = now; self.push_edge = Some(c.edge);
         if self.push < self.config.push_to_enter { return false }

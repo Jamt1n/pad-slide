@@ -14,8 +14,9 @@ func log(_ s: String) {                           // connection and crossing eve
 /// Hides and freezes the Mac's cursor while the tablet is being controlled, with the window server calls Universal Control makes.
 final class Cursor {
     private var parked = false
-    private let connection: Int32, override: Override?
+    private let connection: Int32, override: Override?, reveal: Reveal?
     private typealias Override = @convention(c) (Int32, Bool) -> Int32
+    private typealias Reveal = @convention(c) (Int32) -> Int32
 
     init() {
         func find<T>(_ name: String, _: T.Type) -> T? { dlsym(UnsafeMutableRawPointer(bitPattern: -2), name).map { unsafeBitCast($0, to: T.self) } }
@@ -23,7 +24,7 @@ final class Cursor {
         _ = find("CGSSetConnectionProperty", (@convention(c) (Int32, Int32, CFString, CFTypeRef) -> Int32).self)?(connection, connection, "SetsCursorInBackground" as CFString, kCFBooleanTrue)
         // Otherwise the cursor does not move for a quarter of a second after it is put back.
         _ = find("CGSSetLocalEventsSuppressionInterval", (@convention(c) (Int32, Double) -> Int32).self)?(connection, 0)
-        override = find("CGSSetDockCursorOverride", Override.self)
+        override = find("CGSSetDockCursorOverride", Override.self); reveal = find("CGSForceShowCursor", Reveal.self)
     }
     func park() {
         guard !parked else { return }; parked = true
@@ -34,7 +35,9 @@ final class Cursor {
     func restore(to p: CGPoint) {
         guard parked else { return }; parked = false
         CGWarpMouseCursorPosition(p); CGAssociateMouseAndMouseCursorPosition(1)
-        CGDisplayShowCursor(CGMainDisplayID()); _ = override?(connection, false)
+        CGDisplayShowCursor(CGMainDisplayID())
+        _ = reveal?(connection)                   // a text field had hidden it until the next movement, and that movement went to the tablet
+        _ = override?(connection, false)
     }
 }
 
@@ -234,7 +237,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
     private func pump() {
         if link.ready { engine.pump(at: now) { r in let ok = link.sendReport(r.id, bytes: r.bytes, length: UInt(r.bytes.count)); if ok { reports += 1 }; return ok } }
         if let p = engine.takePlaced() { log(String(format: "placed: sent (%d, %d), %.0f ms after the corner", p.x, p.y, p.rest * 1000)) }
-        if engine.idle, reports > 0 { log("the tablet's pointer is in its corner, \(reports) reports in all"); reports = 0 }
+        if engine.idle, reports > 0 { log(reports == 1 ? "ready for a crossing" : "the tablet's pointer is in its corner, \(reports) reports in all"); reports = 0 }
         if engine.idle || (!engine.remote && !link.ready) { sender?.cancel(); sender = nil; if let a = activity { ProcessInfo.processInfo.endActivity(a); activity = nil } }
     }
 

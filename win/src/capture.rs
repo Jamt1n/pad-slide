@@ -102,9 +102,10 @@ unsafe extern "system" fn cover_proc(h: HWND, m: u32, a: WPARAM, b: LPARAM) -> L
 }
 
 fn ask(input: Input) -> bool {
-    let taken = lock(&ENGINE).handle(input, now());
+    let (taken, early) = { let mut e = lock(&ENGINE); let t = e.handle(input, now()); (t, !t && !e.idle()) };
     settle();
-    if taken && !matches!(input, Input::Motion { .. } | Input::Scroll { .. }) { WAKE.notify_all() } // keys and clicks go out at once
+    // Keys and clicks go out at once, and so does what prepares a crossing.
+    if early || taken && !matches!(input, Input::Motion { .. } | Input::Scroll { .. }) { WAKE.notify_all() }
     taken
 }
 
