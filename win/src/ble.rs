@@ -213,7 +213,7 @@ impl Watch {
 pub fn set_ready(ready: bool) {
     if READY.swap(ready, SeqCst) == ready { return }
     log(if ready { "tablet ready" } else { "tablet gone" });
-    lock(&ENGINE).set_available(ready && ENABLED.load(SeqCst));
+    { let mut e = lock(&ENGINE); if !ready { e.unlink() } e.set_available(ready && ENABLED.load(SeqCst)) }
     WAKE.notify_all();
     tell_window();
 }

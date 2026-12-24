@@ -28,7 +28,7 @@ struct Rig {
     }
     var lastKeys: [UInt8]? { sent.last { $0.id == 1 }?.bytes }
     var lastButtons: UInt8? { sent.last { $0.id == 2 }?.bytes[0] }
-    /// Total counts sent, ignoring the slam and the placement.
+    /// Total counts sent, ignoring the corner and the placement.
     func travel(from i: Int) -> (Int, Int) { sent[i...].filter { $0.id == 2 }.reduce((0, 0)) { a, r in (a.0 + Int(Int16(bitPattern: UInt16(r.bytes[1]) | UInt16(r.bytes[2]) << 8)), a.1 + Int(Int16(bitPattern: UInt16(r.bytes[3]) | UInt16(r.bytes[4]) << 8))) } }
 }
 
@@ -58,6 +58,8 @@ func writeTrace(_ path: String) {
             case 6: let (k, d, a) = ([UInt8(4), 5, 0xE0, 0xE1, 0xE3, 0xE7][rnd(6)], rnd(2) == 0, rnd(5) == 0); line = "k \(k) \(d ? 1 : 0) \(a ? 1 : 0) \(t)"; r = e.handle(.key(k, down: d, repeated: a), at: t)
             case 7: let (v, h) = (real(-90, 90), real(-90, 90)); line = "s \(v) \(h) \(t)"; r = e.handle(.scroll(v: v, h: h), at: t)
             case 8 where rnd(12) == 0: let on = rnd(3) > 0; line = "a \(on ? 1 : 0)"; e.available = on
+            case 8 where rnd(12) == 0: line = "l 0"; e.unlink()
+            case 8 where rnd(12) == 0: line = "u 0"; e.unpark()
             default: let ok = rnd(8) > 0; line = "p \(ok ? 1 : 0) \(t)"; e.pump(at: t) { if ok { sent += " \($0.id):" + $0.bytes.map { String(format: "%02x", $0) }.joined() }; return ok }
             }
             let moves = e.takeChanges().map { c -> String in if case let .left(x, y, _) = c { return " L " + g(x, y) }; return " E" }.joined()
@@ -80,19 +82,35 @@ func writeTrace(_ path: String) {
     r = Rig(); r.e.available = false; r.enter(); check(!r.e.remote, "no crossing while the tablet is away")
     r = Rig(); for _ in 0..<9 { r.move(20, 0, y: 200) }; check(!r.e.remote, "above the tablet the edge stays solid"); for _ in 0..<9 { r.move(20, 0, y: 1210) }; check(!r.e.remote, "below it too"); for _ in 0..<9 { r.move(0, 20, x: 1200, y: 1439.5) }; check(!r.e.remote, "and so do the other edges")
 
-    // Entering: slam to a corner, wait, then one jump to the matching point; and back out at the same point, on every edge.
-    let px = { (p: Double) in Int((p / Acceleration.slowGain).rounded()) }
-    for (edge, slam, jump, back, home) in [
-        (Edge.right, (-32000, -32000), (4, px(2190 * 0.25)), (-10.0, 0.0), CGPoint(x: 2557, y: Rig.beside(.right).minY + 0.25 * 973)),
-        (.left, (32000, -32000), (-4, px(2190 * 0.25)), (10, 0), CGPoint(x: 2, y: Rig.beside(.left).minY + 0.25 * 973)),
-        (.bottom, (-32000, -32000), (px(3504 * 0.25), 4), (0, -10), CGPoint(x: Rig.beside(.bottom).minX + 0.25 * 1557, y: 1437)),
-        (.top, (-32000, 32000), (px(3504 * 0.25), -4), (0, 10), CGPoint(x: Rig.beside(.top).minX + 0.25 * 1557, y: 2))] {
-        r = Rig(edge); r.enter(0.25); check(r.e.remote && r.e.takeChanges() == [.entered], "\(edge): entered")
-        check(r.sent[0] == .mouse(0, slam.0, slam.1), "\(edge): slam first"); check(r.sent[1] == .mouse(0, jump.0, jump.1), "\(edge): then the jump, got \(r.sent[1]) want \(jump)")
-        for _ in 0..<5 { r.move(back.0, back.1) }; check(r.e.remote, "\(edge): a small push back stays"); for _ in 0..<3 { r.move(back.0, back.1) }; check(!r.e.remote, "\(edge): pushed back")
-        if case let .left(x, y, _)? = r.e.takeChanges().last { check(hypot(x - home.x, y - home.y) < 2, "\(edge): back at \(x),\(y), want \(home)") } else { check(false, "left event") }
+    // Entering: from the corner where it cannot be seen, in one report, to the matching point; and back out at the same point, on every edge.
+    let px = { (p: Double) in Int((p / Acceleration.slowGain).rounded()) }, far = -32000
+    for (edge, place, back, home) in [
+        (Edge.right, (far, px(2190 * 0.25 - 2189)), (-10.0, 0.0), CGPoint(x: 2557, y: Rig.beside(.right).minY + 0.25 * 973)),
+        (.left, (px(-7), px(2190 * 0.25 - 2189)), (10, 0), CGPoint(x: 2, y: Rig.beside(.left).minY + 0.25 * 973)),
+        (.bottom, (px(3504 * 0.25 - 3503), far), (0, -10), CGPoint(x: Rig.beside(.bottom).minX + 0.25 * 1557, y: 1437)),
+        (.top, (px(3504 * 0.25 - 3503), px(-7)), (0, 10), CGPoint(x: Rig.beside(.top).minX + 0.25 * 1557, y: 2))] {
+        r = Rig(edge)
+        for visit in 1...2 {
+            let i = r.sent.count
+            r.enter(0.25, times: 4); check(r.e.remote && r.e.takeChanges() == [.entered], "\(edge): entered")
+            let new = r.sent[i...].map { $0 }, want = Report.mouse(0, place.0, place.1)
+            check(new == (visit == 1 ? [Engine.corner, want] : [want]), "\(edge), visit \(visit): got \(new) want \(want)")
+            for _ in 0..<5 { r.move(back.0, back.1) }; check(r.e.remote, "\(edge): a small push back stays"); for _ in 0..<3 { r.move(back.0, back.1) }; check(!r.e.remote, "\(edge): pushed back")
+            check(r.sent.last == Engine.corner, "\(edge): its pointer is put out of sight")
+            if case let .left(x, y, _)? = r.e.takeChanges().last { check(hypot(x - home.x, y - home.y) < 2, "\(edge): back at \(x),\(y), want \(home)") } else { check(false, "left event") }
+            r.wait(0.5)
+        }
     }
-    r = Rig(); while !r.e.remote { r.move(10, 0) }; r.wait(0.1); check(r.sent.count == 1, "nothing but the slam for the first 0.1 s"); r.wait(0.1); check(r.sent.count == 2, "then the placement")
+    // The placement goes out at once when the corner was reached long ago; otherwise it waits, and the movement made meanwhile is kept.
+    let push = { (r: inout Rig) in while !r.e.remote { r.move(10, 0) } }, away = { (r: inout Rig) in r.e.leave("test", at: r.t); r.wait(0.02) }
+    r = Rig(); push(&r); r.wait(0.1); check(r.sent == [Engine.corner], "first visit: nothing but the corner for 0.1 s"); r.wait(0.1); check(r.sent.count == 2, "then the placement")
+    away(&r); r.wait(1); var n = r.sent.count; push(&r); check(r.sent.count == n + 1 && r.sent[n].bytes[1...2] == [0, 0x83], "later visits: placed within the same 10 ms")
+    away(&r); n = r.sent.count; push(&r); r.move(4, 0); check(r.sent.count == n, "straight back in: waits, or the tablet would throw the pointer across the screen"); r.wait(0.2); check(r.sent.count == n + 2, "then the placement and the movement")
+    for (what, lose) in [("a lost link", { (e: inout Engine) in e.available = false; e.unlink(); e.available = true }), ("a turned tablet", { (e: inout Engine) in e.unpark() })] {
+        r = Rig(); r.enter(); away(&r); r.wait(1); lose(&r.e); r.wait(0.1); n = r.sent.count; check(r.e.idle, "\(what): nothing is sent while away"); r.enter(times: 4); check(r.sent[n] == Engine.corner && r.sent.count == n + 2, "\(what): the corner comes first again")
+    }
+    r = Rig(); r.enter(); r.key(0x04, true); r.radio = false; away(&r); push(&r); r.radio = true; r.wait(0.3); check(r.lastKeys == [0, 0, 0, 0, 0, 0, 0, 0], "a release that was still waiting is not dropped by crossing again")
+    r = Rig(); r.enter(); r.key(0x04, true); r.e.unlink(); check(!r.e.remote && r.e.idle, "a lost link leaves nothing to send later")
     r = Rig(); r.key(0x04, true); r.enter(); check(r.key(0x04, true) && r.lastKeys?[2] == 4, "a missed release does not leak the next press to the Mac"); check(r.key(0x04, false) && r.lastKeys?[2] == 0, "and its release goes to the tablet too")
 
     // Only the touching stretch is a door, but the way back never refuses.
@@ -161,6 +179,14 @@ func writeTrace(_ path: String) {
     let cjk = { (s: String) in s.unicodeScalars.contains { (0x3000...0x303F).contains($0.value) || (0x4E00...0x9FFF).contains($0.value) || (0xFF00...0xFFEF).contains($0.value) } }
     for w in Words.all { check(!w.zh.isEmpty, "no Chinese for \(w.en)"); check(w == Words.language || !cjk(w.en), "Chinese in the English text \(w.en)") }
     check(Language.from("zh") == .zh && Language.from("fr") == .en && Language.from(nil) == .en && Language.current == .en, "English unless Chinese is chosen")
+
+    // Set-up: every combination has one thing to do next, and only finished steps lack a button for no reason.
+    for b in [Setup.Bluetooth.starting, .ask, .refused, .missing, .off, .on] { for a in [false, true] { for t in [Setup.Tablet.none, .away, .linked] {
+        let s = Setup(bluetooth: b, accessibility: a, tablet: t, macName: "Mac"), d = s.steps.map(\.done)
+        check(d == [b == .on, a, b == .on && t == .linked], "\(s): \(d)"); check(s.steps.allSatisfy { !$0.done || $0.action == nil }, "\(s): a finished step has no button")
+        check(s.needed == (b != .on || !a || t == .none), "\(s): opens by itself only when the user has something to do"); check(!s.pairing || b == .on, "\(s): found only with Bluetooth on")
+        if ![.starting, .missing].contains(b), !d.allSatisfy({ $0 }) { check(s.steps.first { !$0.done }!.action != nil, "\(s): the next step has a button") }
+    } } }
 
     print(failures == 0 ? "all checks passed" : "\(failures) failures"); exit(failures == 0 ? 0 : 1)
 } }

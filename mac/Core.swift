@@ -56,7 +56,7 @@ struct Report: Equatable {
 struct Engine {
     var config = Config()
     private(set) var tile = CGRect.zero, contacts: [Contact] = []
-    var available = false { didSet { if !available && remote { leave("link lost", at: lastTime) } } }
+    var available = false { didSet { if !available && remote { leave("not available", at: lastTime) } } }
     private(set) var remote = false
     private(set) var changes: [Change] = []
 
@@ -64,10 +64,9 @@ struct Engine {
     private var macKeys = Set<UInt8>(), padKeys: [UInt8] = []
     private var macButtons = Set<Int>(), padButtons = Set<Int>(), swallowKeys = Set<UInt8>(), swallowButtons = Set<Int>()
 
-    private enum Op { case move(Double, Double), report(Report), buttons(UInt8), wheel(Int, Int) }
+    private enum Op: Equatable { case move(Double, Double), report(Report), buttons(UInt8), wheel(Int, Int), park, place(Int, Int) }
     private var ops: [Op] = []
-    private var arrival: Double?                  // when the pointer may be placed after being slammed into the corner
-    private var slam: Report?
+    private var parked: Double?                   // when the tablet's pointer was put in its corner; nil = nobody knows where it is
     private var push = 0.0, lastPush = -1.0, pushEdge: Edge?
     private var door: Contact?                    // where the pointer went over
     private(set) var pad = CGPoint.zero           // estimated pointer position on the tablet
@@ -75,11 +74,17 @@ struct Engine {
     private var sentButtons: UInt8 = 0
     private var ctrlTaps: [Double] = [], ctrlAlone = false
     private var lastTime = 0.0, lastMove = 0.0
-    static let settle = 0.16                      // the tablet forgets the slam's speed after about 0.1 s
+    static let settle = 0.16                      // the tablet forgets how fast the last report was after about 0.1 s
+    /// The bottom right corner: the arrow hangs down and to the right of its tip, so nothing of it is on the screen there.
+    static let corner = Report.mouse(0, 32000, 32000)
 
-    var idle: Bool { !remote && ops.isEmpty && slam == nil }
+    var idle: Bool { !remote && ops.isEmpty }
     /// The tablet's place on the desktop. Takes effect at the next crossing.
     mutating func arrange(tile: CGRect, displays: [CGRect]) { self.tile = tile; contacts = Layout.contacts(tile, displays); push = 0 }
+    /// The link is gone, and with it what was pressed and where the pointer is.
+    mutating func unlink() { leave("link lost", at: lastTime); ops = []; parked = nil }
+    /// The tablet's pointer may have moved by itself, as it does when the tablet is turned.
+    mutating func unpark() { parked = nil }
     mutating func takeChanges() -> [Change] { defer { changes = [] }; return changes }
 
     /// Returns true when the Mac must not see the event.
@@ -113,10 +118,10 @@ struct Engine {
 
     mutating func leave(_ why: String, at now: Double) {
         guard remote, let door else { return }
-        remote = false; push = 0; arrival = nil; slam = nil
+        remote = false; push = 0
         swallowKeys.formUnion(padKeys); swallowButtons.formUnion(padButtons)
         padKeys = []; padButtons = []
-        ops = [.report(keyboard()), .buttons(0)]                      // nothing stays pressed on the tablet
+        ops = [.report(keyboard()), .buttons(0), .park]               // nothing stays pressed on the tablet, and its pointer is out of sight
         let along = min(max(desktop(door.edge), door.lo), door.hi - 1), line = door.edge.position(in: door.display)
         let inside = door.edge == .right || door.edge == .bottom ? line - 3 : line + 2
         changes.append(door.edge.vertical ? .left(x: inside, y: along, why: why) : .left(x: along, y: inside, why: why))
@@ -129,17 +134,17 @@ struct Engine {
 
     /// Reports to send now. `send` returns false when the radio is busy; the rest is kept for the next call.
     mutating func pump(at now: Double, send: (Report) -> Bool) {
-        if let s = slam { guard send(s) else { return }; slam = nil; arrival = now + Self.settle; return }
-        if let t = arrival {
-            guard now >= t else { return }
-            guard send(.mouse(0, Int((jump.x / Acceleration.slowGain).rounded()), Int((jump.y / Acceleration.slowGain).rounded()))) else { return }
-            arrival = nil; lastMove = now; return
-        }
         var moved = false
         while let op = ops.first {
             switch op {
             case let .report(r): guard send(r) else { return }
             case let .buttons(m): guard send(.mouse(m, 0, 0)) else { return }; sentButtons = m
+            case .park: guard send(Self.corner) else { return }; parked = now
+            case let .place(x, y):
+                // After a rest the tablet moves its pointer by exactly the slow gain, however far that is.
+                guard let parked, now - parked >= Self.settle else { return }
+                guard send(.mouse(sentButtons, x, y)) else { return }
+                self.parked = nil; lastMove = now; moved = true
             case let .wheel(v, h): guard send(.mouse(sentButtons, 0, 0, wheel: v, pan: h)) else { return }
             case let .move(x, y):
                 if moved { return }
@@ -155,8 +160,6 @@ struct Engine {
 
     // MARK: - Crossing
 
-    private var jump = CGPoint.zero               // from the corner to the entry point, tablet pixels
-
     private mutating func tryEnter(_ dx: Double, _ dy: Double, _ x: Double, _ y: Double, _ now: Double) -> Bool {
         guard available, macButtons.isEmpty, let c = contacts.first(where: { c in
             let (across, along) = c.edge.vertical ? (x, y) : (y, x)
@@ -165,17 +168,18 @@ struct Engine {
         if now - lastPush > 0.3 || c.edge != pushEdge { push = 0 }
         push += c.edge.outward(dx, dy); lastPush = now; pushEdge = c.edge
         guard push >= config.pushToEnter else { return false }
-        remote = true; push = 0; door = c; ops = []; rest = (0, 0); notch = (0, 0); ctrlTaps = []; sentButtons = 0
+        remote = true; push = 0; door = c; rest = (0, 0); notch = (0, 0); ctrlTaps = []; sentButtons = 0
         let (w, h) = (config.width, config.height)
         switch c.edge {
-        case .right: pad = CGPoint(x: 8, y: (y - tile.minY) / tile.height * h)
+        case .right: pad = CGPoint(x: 0, y: (y - tile.minY) / tile.height * h)
         case .left: pad = CGPoint(x: w - 8, y: (y - tile.minY) / tile.height * h)
-        case .bottom: pad = CGPoint(x: (x - tile.minX) / tile.width * w, y: 8)
+        case .bottom: pad = CGPoint(x: (x - tile.minX) / tile.width * w, y: 0)
         case .top: pad = CGPoint(x: (x - tile.minX) / tile.width * w, y: h - 8)
         }
-        let farX = c.edge == .left, farY = c.edge == .top             // which corner to start from
-        slam = .mouse(0, farX ? 32000 : -32000, farY ? 32000 : -32000)
-        jump = CGPoint(x: farX ? pad.x - w : pad.x, y: farY ? pad.y - h : pad.y)
+        // From the corner to there in one report. An edge across the tablet is overshot: the tablet stops the pointer at it.
+        func counts(_ to: Double, _ size: Double) -> Int { to == 0 ? -32000 : Int(((to - (size - 1)) / Acceleration.slowGain).rounded()) }
+        if parked == nil, !ops.contains(.park) { ops.append(.park) }
+        ops.append(.place(counts(pad.x, w), counts(pad.y, h)))
         changes.append(.entered)
         return true
     }

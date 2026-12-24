@@ -29,6 +29,7 @@ pub const TABLET: Text = t("Tablet", "平板");
 pub const RESOLUTION: Text = t("Resolution", "分辨率");
 pub const ROTATE: Text = t("Rotate", "横竖对调");
 pub const HINT: Text = t("Drag the grey tablet to where the real one stands. The pointer can cross where the line is orange.", "把灰色的平板拖到它实际摆放的位置。橙色的线是鼠标能滑过去的地方。");
+pub const PAIR_FIRST: Text = t("First pair the tablet: on the tablet, open Settings > Bluetooth, tap the name of this PC, and confirm if you are asked. After that, drag the grey tablet to where the real one stands.", "先配对平板：在平板上打开「设置 > 蓝牙」，点这台电脑的名字，出现询问就确认。连上以后，把灰色的平板拖到它实际摆放的位置。");
 pub const TITLE: Text = t("PadSlide: Arrange", "PadSlide 排列");
 pub const ENABLE: Text = t("Allow crossing to the tablet", "启用滑屏");
 pub const ARRANGE: Text = t("Arrange…", "排列…");
@@ -72,7 +73,7 @@ mod tests {
     use super::*;
 
     fn all() -> Vec<Text> {
-        let mut v = vec![PAUSED, CONNECTED, TABLET, RESOLUTION, ROTATE, HINT, TITLE, ENABLE, ARRANGE, SLOW, MEDIUM, FAST, LANGUAGE, QUIT, COPY, COPIED,
+        let mut v = vec![PAUSED, CONNECTED, TABLET, RESOLUTION, ROTATE, HINT, PAIR_FIRST, TITLE, ENABLE, ARRANGE, SLOW, MEDIUM, FAST, LANGUAGE, QUIT, COPY, COPIED,
             UNNAMED, NO_DEVICES, START_WITH_WINDOWS, STUCK, NO_BLUETOOTH, BLUETOOTH_OFF, NO_PERIPHERAL, STARTING];
         v.extend([display(1, 1920.0, 1080.0), display(2, 1920.0, 1080.0), pointer_speed(&SLOW), cannot_publish("x"), cannot_create_part(0x2a4d, "x"),
             cannot_create_descriptor("x"), bluetooth_error("x", 1), waiting_to_pair("PC"), waiting_to_reconnect("PC")]);

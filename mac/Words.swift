@@ -30,10 +30,40 @@ enum Words {
     static let language = Text(en: "Language (语言)", zh: "语言 (Language)")
     static let quit = Text(en: "Quit PadSlide", zh: "退出")
 
+    // The set-up window
+    static let setUp = Text(en: "Set Up…", zh: "设置向导…")
+    static let setupTitle = Text(en: "PadSlide: Set Up", zh: "PadSlide 设置向导")
+    static let setupHead = Text(en: "Three steps to use your tablet", zh: "三步就能用上平板")
+    static let setupLast = Text(en: "Then show PadSlide where the tablet stands.", zh: "最后告诉 PadSlide 平板摆在哪边。")
+    static let stepDone = Text(en: "Done", zh: "已完成")
+    static let allow = Text(en: "Allow…", zh: "允许…")
+    static let openSettings = Text(en: "Open Settings…", zh: "打开设置…")
+    static let bluetoothTitle = Text(en: "Allow Bluetooth", zh: "允许使用蓝牙")
+    static let bluetoothStarting = Text(en: "Checking Bluetooth…", zh: "正在检查蓝牙…")
+    static let bluetoothAsk = Text(en: "To the tablet, PadSlide is a Bluetooth mouse and keyboard. macOS asks you once to allow this.", zh: "在平板看来，PadSlide 就是一套蓝牙鼠标和键盘。macOS 会问你一次是否允许。")
+    static let bluetoothRefused = Text(en: "macOS does not let PadSlide use Bluetooth. Click the button, then turn on PadSlide in the list.", zh: "macOS 没有允许 PadSlide 使用蓝牙。点按钮，在列表里打开 PadSlide。")
+    static let bluetoothMissing = Text(en: "macOS reports no usable Bluetooth on this Mac.", zh: "macOS 显示这台 Mac 没有可用的蓝牙。")
+    static let bluetoothOff = Text(en: "Bluetooth is off on this Mac. Turn it on.", zh: "这台 Mac 的蓝牙没有打开，请先打开。")
+    static let bluetoothOn = Text(en: "Bluetooth is on.", zh: "蓝牙已打开。")
+    static let accessibilityTitle = Text(en: "Allow Accessibility", zh: "允许「辅助功能」")
+    static let accessibilityOff = Text(en: "PadSlide needs this to hand your mouse and keyboard to the tablet. Click the button. In the question from macOS choose Open System Settings, then turn on PadSlide in the list. Is it on already? Remove it with the − button, then click here again.", zh: "有了它，PadSlide 才能把鼠标和键盘交给平板。点按钮，在 macOS 的询问里选「打开系统设置」，再在列表里打开 PadSlide。如果本来就开着：选中它，点「−」移除，再回来点一次按钮。")
+    static let accessibilityOn = Text(en: "Allowed.", zh: "已允许。")
+    static let pairTitle = Text(en: "Pair the tablet", zh: "配对平板")
+    static let pairLater = Text(en: "This comes after Bluetooth is on.", zh: "蓝牙打开后再做这一步。")
+    static func pair(with mac: String) -> Text {
+        Text(en: "On the tablet, open Settings > Bluetooth and tap “\(mac)”. Confirm the code on both, then choose the tablet below. Is this Mac not in the tablet's list? Click the button and leave Bluetooth settings open.",
+             zh: "在平板上打开「设置 > 蓝牙」，点「\(mac)」，两边都确认配对码，然后在下面选中平板。平板上找不到这台 Mac 时，点按钮，让蓝牙设置页一直开着。")
+    }
+    static func connecting(to mac: String) -> Text {
+        Text(en: "Connecting. Keep the tablet's Bluetooth on. If nothing happens within a minute, remove “\(mac)” in the tablet's Bluetooth settings and pair again.",
+             zh: "正在连接，请保持平板的蓝牙打开。一分钟还没连上，就在平板的蓝牙设置里删掉「\(mac)」，重新配对。")
+    }
+
     static let chooseFirst = Text(en: "Pair the tablet with this Mac in the tablet's Bluetooth settings, then choose it above.", zh: "先在平板的蓝牙设置里和这台 Mac 配对，再在上面选中它。")
     static let waiting = Text(en: "Waiting for the tablet. Keep its Bluetooth on, and pair it with this Mac if you have not.", zh: "等待平板连接：在平板的蓝牙设置里和这台 Mac 配对，并保持蓝牙打开")
     static let waitingShort = Text(en: "Waiting for the tablet…", zh: "等待平板连接…")
     static let noPermission = Text(en: "Waiting for the Accessibility permission", zh: "等待「辅助功能」权限")
+    static let noBluetooth = Text(en: "Waiting for the Bluetooth permission", zh: "等待「蓝牙」权限")
     static let passwordField = Text(en: "A password field is using the keyboard, so you cannot cross now", zh: "有程序正独占键盘（密码框），暂不能滑过去")
     static let choose = Text(en: "Choose a tablet…", zh: "选择平板…")
     static let display = Text(en: "Display", zh: "显示器")
@@ -66,7 +96,9 @@ enum Words {
     /// For the tests. A new text goes in here too.
     static var all: [Text] {
         [paused, connected, tablet, resolution, rotate, hint, windowTitle, enable, arrange, speed, slow, medium, fast, language, quit,
-         chooseFirst, waiting, waitingShort, noPermission, passwordField, choose, display, openAtLogin, stuck, widthLabel, heightLabel, connected(past: nil)]
+         chooseFirst, waiting, waitingShort, noPermission, noBluetooth, passwordField, choose, display, openAtLogin, stuck, widthLabel, heightLabel, connected(past: nil),
+         setUp, setupTitle, setupHead, setupLast, stepDone, allow, openSettings, bluetoothTitle, bluetoothStarting, bluetoothAsk, bluetoothRefused, bluetoothMissing, bluetoothOff, bluetoothOn,
+         accessibilityTitle, accessibilityOff, accessibilityOn, pairTitle, pairLater, pair(with: "Mac"), connecting(to: "Mac")]
             + Edge.allCases.map { connected(past: $0) } + Edge.allCases.map { arrangement([($0, "Display"), ($0, "Display")]) }
     }
 }

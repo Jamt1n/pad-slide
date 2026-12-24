@@ -34,7 +34,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
     private var link: BTLink!, bluetooth: CBCentralManager!, linkStarted = false
     private var tap: CFMachPort?, sender: DispatchSourceTimer?, activity: NSObjectProtocol?
     private var item: NSStatusItem!, signals: [DispatchSourceSignal] = []
-    private var screens: [Screen] = [], window: ArrangeWindow?
+    private var screens: [Screen] = [], window: ArrangeWindow?, guide: SetupWindow?
+    private var greeted = false, askedAccessibility = false, findable = false, macName = ""
     private var enabled = true, note: Text?, permissions = "", sawKey = false
     private var now: Double { ProcessInfo.processInfo.systemUptime }
 
@@ -47,26 +48,79 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
         item.menu = NSMenu(); item.menu!.delegate = self
         link = BTLink(deviceName: defaults.string(forKey: "device")!)
         link.log = { log($0) }
-        link.onReadyChange = { [weak self] _ in self?.refresh() }
-        bluetooth = CBCentralManager(delegate: self, queue: nil, options: [CBCentralManagerOptionShowPowerAlertKey: false])
+        link.onReadyChange = { [weak self] ready in guard let self else { return }; if !ready { self.engine.unlink() }; self.refresh() }
+        if CBManager.authorization != .notDetermined { startBluetooth() }   // otherwise macOS would ask before the user knows why
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in self?.leave("displays changed"); self?.arrange() }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in self?.leave("displays asleep") }
         DistributedNotificationCenter.default().addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in self?.leave("screen locked") }
         for s in [SIGTERM, SIGINT] { signal(s, SIG_IGN); let src = DispatchSource.makeSignalSource(signal: s, queue: .main); src.setEventHandler { NSApp.terminate(nil) }; src.resume(); signals.append(src) }
-        AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary)
         Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.watch() }
-        refresh()
-        if defaults.object(forKey: "tileX") == nil || defaults.string(forKey: "device")!.isEmpty { showArrangement() }
+        refresh(); greet()
     }
-    func applicationShouldHandleReopen(_: NSApplication, hasVisibleWindows _: Bool) -> Bool { showArrangement(); return false }
+    func applicationShouldHandleReopen(_: NSApplication, hasVisibleWindows _: Bool) -> Bool { if setup.needed { showSetup() } else { showArrangement() }; return false }
 
-    func applicationWillTerminate(_: Notification) { leave("quit"); pump(); link.stop(); log("stopped") }
+    func applicationWillTerminate(_: Notification) { leave("quit"); pump(); setFindable(false); link.stop(); log("stopped") }
+
+    private func startBluetooth() { if bluetooth == nil { bluetooth = CBCentralManager(delegate: self, queue: nil, options: [CBCentralManagerOptionShowPowerAlertKey: false]) } }
 
     func centralManagerDidUpdateState(_ c: CBCentralManager) {
         log("bluetooth state \(c.state.rawValue), permission \(CBManager.authorization.rawValue)")
-        if c.state == .poweredOn, !linkStarted { linkStarted = true; link.start() }
-        refresh()
+        if c.state == .poweredOn, !linkStarted { linkStarted = true; macName = BTLink.macName(); link.start() }
+        watch(); greet()
     }
+
+    // MARK: - Set-up
+
+    private var setup: Setup {
+        let radio: Setup.Bluetooth = switch CBManager.authorization {
+        case .notDetermined: .ask
+        case .denied, .restricted: .refused
+        default: switch bluetooth?.state { case .poweredOn: .on; case .poweredOff: .off; case .unsupported: .missing; case .unauthorized: .refused; default: .starting }
+        }
+        return Setup(bluetooth: radio, accessibility: AXIsProcessTrusted(), tablet: link.ready ? .linked : defaults.string(forKey: "device")!.isEmpty ? .none : .away, macName: macName)
+    }
+
+    /// Once per start: whatever the user has to do next opens by itself.
+    private func greet() {
+        let s = setup
+        guard !greeted, s.bluetooth != .starting else { return }
+        greeted = true
+        if s.needed { showSetup() } else if defaults.object(forKey: "tileX") == nil { showArrangement() }
+    }
+
+    private func showSetup() {
+        if guide == nil {
+            let g = SetupWindow(); guide = g
+            g.act = { [weak self] in self?.perform($0) }
+            g.pickDevice = { [weak self] in self?.pickDevice($0) }
+            g.pickLanguage = { [weak self] in self?.use($0) }
+            g.arrange = { [weak self] in self?.showArrangement() }
+        }
+        updateGuide(); guide!.show(); watch()
+    }
+
+    private func updateGuide() { let s = setup; guide?.update(s, paired: pairedNames, chosen: defaults.string(forKey: "device")!) }
+    private var pairedNames: [String] { linkStarted ? link.pairedNames() : [] }   // asking earlier would bring up macOS's Bluetooth question
+
+    private func perform(_ a: Setup.Action) {
+        let pane: String
+        switch a {
+        case .askBluetooth: startBluetooth(); return
+        case .bluetoothPrivacy: pane = "com.apple.preference.security?Privacy_Bluetooth"
+        case .bluetooth: pane = "com.apple.BluetoothSettings"
+        case .accessibility:                      // macOS's question puts PadSlide in the list and has its own button to the settings
+            if !askedAccessibility { askedAccessibility = true; AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary); return }
+            pane = "com.apple.preference.security?Privacy_Accessibility"
+        }
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:" + pane)!)
+    }
+
+    private func pickDevice(_ name: String) {
+        guard name != defaults.string(forKey: "device") else { return }
+        leave("another tablet"); pump(); defaults.set(name, forKey: "device"); link.useDevice(name); updateWindow(); updateGuide()
+    }
+
+    private func setFindable(_ on: Bool) { guard on != findable else { return }; findable = on; BTLink.setFindable(on); log(on ? "this Mac can be found, for pairing" : "this Mac can no longer be found") }
 
     // MARK: - State
 
@@ -94,15 +148,15 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
         if window == nil {
             let w = ArrangeWindow(); window = w
             w.view.moved = { [weak self] r in guard let self else { return }; self.defaults.set(r.minX, forKey: "tileX"); self.defaults.set(r.minY, forKey: "tileY"); self.arrange(); log("arranged: \(self.engine.contacts.map { "\($0.edge) \(Int($0.lo))-\(Int($0.hi))" })") }
-            w.pickDevice = { [weak self] name in guard let self, name != self.defaults.string(forKey: "device") else { return }; self.leave("another tablet"); self.pump(); self.defaults.set(name, forKey: "device"); self.link.useDevice(name); self.updateWindow() }
-            w.resized = { [weak self] a, b in guard let self else { return }; self.leave("size changed"); self.defaults.set(a, forKey: "width"); self.defaults.set(b, forKey: "height"); self.loadConfig(); self.arrange(); self.updateWindow() }
+            w.pickDevice = { [weak self] in self?.pickDevice($0) }
+            w.resized = { [weak self] a, b in guard let self else { return }; self.leave("size changed"); self.defaults.set(a, forKey: "width"); self.defaults.set(b, forKey: "height"); self.engine.unpark(); self.loadConfig(); self.arrange(); self.updateWindow() }
         }
         arrange(); updateWindow(); window!.show()
     }
 
     private var statusText: String { (note ?? (!enabled ? Words.paused : link.ready ? Words.connected : defaults.string(forKey: "device")!.isEmpty ? Words.chooseFirst : Words.waiting)).now }
     private func updateWindow() {
-        window?.update(names: link.pairedNames(), device: defaults.string(forKey: "device")!, width: engine.config.width, height: engine.config.height, status: statusText)
+        window?.update(names: pairedNames, device: defaults.string(forKey: "device")!, width: engine.config.width, height: engine.config.height, status: statusText)
     }
 
     /// Twice a second: start the tap once allowed, and never let keys leak into a password field.
@@ -112,9 +166,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
         if tap == nil, AXIsProcessTrusted() { startTap() }
         let secure = IsSecureEventInputEnabled()
         if secure, engine.remote { leave("password field") }
-        let text = tap == nil ? Words.noPermission : secure ? Words.passwordField : nil
+        let s = setup, radio: Text? = switch s.bluetooth { case .off: Words.bluetoothOff; case .ask, .refused: Words.noBluetooth; case .missing: Words.bluetoothMissing; default: nil }
+        let text = radio ?? (tap == nil ? Words.noPermission : secure ? Words.passwordField : nil)
         if text != note { note = text; refresh() }
         if window?.visible == true { updateWindow() }
+        if guide?.visible == true { updateGuide() }
+        setFindable(guide?.visible == true && s.pairing)
     }
 
     private func refresh() {
@@ -215,6 +272,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
         menu.addItem(.separator())
         add(Words.enable.now, #selector(toggle), on: enabled)
         add(Words.arrange.now, #selector(openArrangement))
+        add(Words.setUp.now, #selector(openSetup))
         submenu(Words.speed.now) { m in for (t, v) in [(Words.slow, 1.6), (Words.medium, 2.25), (Words.fast, 3.0)] { add(t.now, #selector(setSpeed), on: engine.config.speed == v, value: v, to: m) } }
         submenu(Words.language.now) { m in for l in Language.allCases { add(l.name, #selector(setLanguage), on: Language.current == l, value: l.rawValue, to: m) } }
         menu.addItem(.separator())
@@ -224,18 +282,21 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
     }
     @objc private func toggle() { enabled.toggle(); refresh() }
     @objc private func openArrangement() { showArrangement() }
+    @objc private func openSetup() { showSetup() }
     @objc private func toggleLogin() {
         do { if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() } else { try SMAppService.mainApp.register() } } catch { log("login item: \(error)") }
         if SMAppService.mainApp.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
     }
     @objc private func setSpeed(_ i: NSMenuItem) { defaults.set(i.representedObject, forKey: "speed"); loadConfig() }
-    /// The window's fixed texts are set when it is made, so another one takes its place.
-    @objc private func setLanguage(_ i: NSMenuItem) {
-        let l = Language.from(i.representedObject as? String)
+    @objc private func setLanguage(_ i: NSMenuItem) { use(.from(i.representedObject as? String)) }
+    /// The windows' fixed texts are set when they are made, so others take their place.
+    private func use(_ l: Language) {
         guard l != Language.current else { return }
         Language.current = l; defaults.set(l.rawValue, forKey: "language")
         let old = window, shown = old?.visible == true; window = nil; old?.close()
         if shown, let old { showArrangement(); window!.topLeft = old.topLeft }
+        let g = guide, open = g?.visible == true; guide = nil; g?.close()
+        if open, let g { showSetup(); guide!.topLeft = g.topLeft }
     }
     @objc private func quit() { NSApp.terminate(nil) }
 }

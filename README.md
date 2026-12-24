@@ -48,15 +48,16 @@ Download the file for your computer from [the latest release](../../releases/lat
 
 1. Open the `.dmg` file and drag PadSlide into **Applications**.
 2. Open PadSlide. If macOS blocks it, go to **System Settings > Privacy & Security** and click **Open Anyway**.
-3. Allow **Bluetooth** and **Accessibility** when macOS asks.
-4. In the tablet's Bluetooth settings, pair with this Mac.
-5. In the **Arrange** window, choose the tablet, check its resolution, and drag it into place.
+3. The **Set Up** window opens. It takes you through three steps and ticks each one off: allow **Bluetooth**, allow **Accessibility**, and pair the tablet.
+4. Click **Arrange…**, check the tablet's resolution, and drag it into place.
+
+To open the **Set Up** window again, click the PadSlide icon, then **Set Up…**.
 
 **Windows**
 
 1. Unzip the file and run `PadSlide.exe`. If Windows blocks it, click **More info > Run anyway**.
-2. In the tablet's Bluetooth settings, tap the name of this PC to pair.
-3. In the **Arrange** window, check the tablet's resolution and drag it into place.
+2. The window tells you how to pair. In the tablet's Bluetooth settings, tap the name of this PC.
+3. In the same window, check the tablet's resolution and drag it into place.
 
 The full guides are [mac/Install.txt](mac/Install.txt) and [win/Guide.txt](win/Guide.txt).
 
@@ -78,6 +79,10 @@ The icon is in the menu bar on a Mac and in the tray on Windows, where you right
 **The pointer does not cross.** Read the status in the **Arrange** window first. If the tablet is connected, push at a place where the line is orange. On a Mac, also check that PadSlide is on in **System Settings > Privacy & Security > Accessibility**. You cannot cross while a password field is active.
 
 **The pointer lands in the wrong place, or returns too early.** The resolution in the **Arrange** window must match the way you hold the tablet. After you turn the tablet, click **Rotate**.
+
+**The pointer lands in the wrong place once.** This happens when another mouse or the tablet's own touchpad moved the pointer since your last visit. Go back to the computer and cross again.
+
+**The tablet does not list this Mac.** Keep the **Set Up** window open while you pair. The Mac can be found only while that window is open and no tablet is connected.
 
 **The tablet does not reconnect on Windows.** Tap the name of the PC in the tablet's Bluetooth settings. If that fails, unpair the two and pair again.
 
@@ -101,7 +106,7 @@ The icon is in the menu bar on a Mac and in the tray on Windows, where you right
 
 PadSlide watches the mouse. When you push past an orange edge, it keeps mouse and keyboard events from the computer and sends them to the tablet as standard Bluetooth input reports.
 
-A Bluetooth mouse can only say "move by this much", and the tablet never reports where its pointer is. PadSlide therefore sends the pointer into a corner of the tablet first and moves it to the right place from there. After that, it adds up every movement to know when you push back past the edge.
+A Bluetooth mouse can only say "move by this much", and the tablet never reports where its pointer is. PadSlide therefore leaves the pointer in the bottom right corner of the tablet, where you do not see it. When you cross, a single movement takes it from that corner to the right place. After that, PadSlide adds up every movement to know when you push back past the edge. On the first crossing after a connection, the pointer goes to the corner first, which takes a moment.
 
 The crossing logic exists twice, in Swift and in Rust. The Windows build replays sessions recorded from the Mac version and fails if any step differs.
 
@@ -124,6 +129,7 @@ sh win/build.sh                  # tests, builds, and writes the .zip to dist/
 | `mac/Core.swift`, `mac/Layout.swift` | Crossing logic and arrangement, without system calls |
 | `mac/BTLink.m` | Bluetooth connection on the Mac |
 | `mac/App.swift`, `mac/Arrange.swift` | Menu, event capture, and the **Arrange** window |
+| `mac/Steps.swift`, `mac/Setup.swift` | The set-up steps, and the **Set Up** window |
 | `mac/Words.swift`, `win/src/words.rs` | Every text of the interface, in both languages |
 | `win/src/engine.rs`, `win/src/layout.rs` | The same logic in Rust |
 | `win/src/ble.rs`, `win/src/capture.rs` | Bluetooth service and event capture on Windows |

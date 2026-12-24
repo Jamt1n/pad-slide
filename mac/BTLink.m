@@ -1,6 +1,7 @@
 #import "BTLink.h"
 #import <IOBluetooth/IOBluetooth.h>
 #import <sys/socket.h>
+#import <dlfcn.h>
 
 static const uint16_t kControl = 0x11, kInterrupt = 0x13;
 static const NSTimeInterval kPhoneFirst = 1.5, kStale = 10;
@@ -101,6 +102,12 @@ static NSData *controlReply(uint8_t first) {
 
 - (instancetype)initWithDeviceName:(NSString *)name { if ((self = [super init])) { _name = [name copy]; _notes = [NSMutableArray new]; } return self; }
 - (void)say:(NSString *)f, ... { va_list a; va_start(a, f); NSString *s = [[NSString alloc] initWithFormat:f arguments:a]; va_end(a); if (_log) _log(s); }
+
++ (NSString *)macName { return [IOBluetoothHostController defaultController].nameAsString ?: NSHost.currentHost.localizedName ?: @"Mac"; }
++ (void)setFindable:(BOOL)on {
+  void (*set)(int) = dlsym(RTLD_DEFAULT, "IOBluetoothPreferenceSetDiscoverableState");   // private; without it the user opens Bluetooth settings
+  if (set) set(on);
+}
 
 - (void)start {
   _record = [IOBluetoothSDPServiceRecord publishedServiceRecordWithDictionary:serviceRecord()];

@@ -11,7 +11,7 @@ pub struct Config {
     pub push_to_enter: f64,
     pub push_to_exit: f64,
     pub units_per_notch: f64,
-    pub settle: f64, // the tablet forgets the slam's speed after about 0.1 s
+    pub settle: f64, // the tablet forgets how fast the last report was after about 0.1 s
     pub command_is_ctrl: bool, // left GUI key acts as Ctrl (Mac keyboards)
 }
 
@@ -53,7 +53,7 @@ pub fn mouse(buttons: u8, dx: i32, dy: i32, wheel: i32, pan: i32) -> Report {
     Report { id: 2, bytes: b }
 }
 
-enum Op { Move(f64, f64), Report(Report), Buttons(u8), Wheel(i32, i32) }
+enum Op { Move(f64, f64), Report(Report), Buttons(u8), Wheel(i32, i32), Park, Place(i32, i32) }
 
 #[derive(Default)]
 pub struct Engine {
@@ -67,9 +67,7 @@ pub struct Engine {
     local_keys: BTreeSet<u8>, pad_keys: Vec<u8>, swallow_keys: BTreeSet<u8>,
     local_buttons: BTreeSet<u8>, pad_buttons: BTreeSet<u8>, swallow_buttons: BTreeSet<u8>,
     ops: VecDeque<Op>,
-    slam: Option<Report>,
-    arrival: Option<f64>, // when the pointer may be placed after the slam
-    jump: (f64, f64),
+    parked: Option<f64>, // when the tablet's pointer was put in its corner; None = nobody knows where it is
     push: f64, last_push: f64, push_edge: Option<Edge>,
     door: Option<Contact>, // where the pointer went over
     pad: (f64, f64),       // estimated pointer position on the tablet
@@ -84,10 +82,14 @@ impl Engine {
     pub fn available(&self) -> bool { self.available }
     pub fn contacts(&self) -> &[Contact] { &self.contacts }
     pub fn tile(&self) -> Rect { self.tile }
-    pub fn idle(&self) -> bool { !self.remote && self.ops.is_empty() && self.slam.is_none() }
+    pub fn idle(&self) -> bool { !self.remote && self.ops.is_empty() }
     pub fn take_changes(&mut self) -> Vec<Change> { std::mem::take(&mut self.changes) }
     pub fn arrange(&mut self, tile: Rect, displays: &[Rect]) { self.tile = tile; self.contacts = layout::contacts(&tile, displays); self.push = 0.0 }
     pub fn set_available(&mut self, on: bool) { self.available = on; if !on { self.leave(Why::LinkLost) } }
+    /// The link is gone, and with it what was pressed and where the pointer is.
+    pub fn unlink(&mut self) { self.leave(Why::LinkLost); self.ops.clear(); self.parked = None }
+    /// The tablet's pointer may have moved by itself, as it does when the tablet is turned.
+    pub fn unpark(&mut self) { self.parked = None }
 
     /// Returns true when this computer must not see the event.
     pub fn handle(&mut self, input: Input, now: f64) -> bool {
@@ -119,9 +121,9 @@ impl Engine {
 
     pub fn leave(&mut self, why: Why) {
         let (true, Some(door)) = (self.remote, self.door) else { return };
-        self.remote = false; self.push = 0.0; self.arrival = None; self.slam = None;
+        self.remote = false; self.push = 0.0;
         self.swallow_keys.extend(self.pad_keys.drain(..)); self.swallow_buttons.append(&mut self.pad_buttons);
-        self.ops = VecDeque::from([Op::Report(self.keyboard()), Op::Buttons(0)]); // nothing stays pressed on the tablet
+        self.ops = VecDeque::from([Op::Report(self.keyboard()), Op::Buttons(0), Op::Park]); // nothing stays pressed on the tablet, and its pointer is out of sight
         let along = self.desktop(door.edge).max(door.lo).min(door.hi - 1.0);
         let line = door.edge.position(&door.display);
         let inside = if matches!(door.edge, Edge::Right | Edge::Bottom) { line - 3.0 } else { line + 2.0 };
@@ -136,20 +138,18 @@ impl Engine {
 
     /// Reports to send now. `send` returns false when the radio is busy; the rest is kept for the next call.
     pub fn pump(&mut self, now: f64, mut send: impl FnMut(Report) -> bool) {
-        if let Some(s) = &self.slam {
-            if send(s.clone()) { self.slam = None; self.arrival = Some(now + self.config.settle) }
-            return;
-        }
-        if let Some(t) = self.arrival {
-            let c = |p: f64| (p / SLOW_GAIN).round() as i32;
-            if now >= t && send(mouse(0, c(self.jump.0), c(self.jump.1), 0, 0)) { self.arrival = None; self.last_move = now }
-            return;
-        }
         let mut moved = false;
         while let Some(op) = self.ops.front() {
             match op {
                 Op::Report(r) => if !send(r.clone()) { return },
                 Op::Buttons(m) => { let m = *m; if !send(mouse(m, 0, 0, 0, 0)) { return } self.sent_buttons = m }
+                // The bottom right corner: the arrow hangs down and to the right of its tip, so nothing of it is on the screen there.
+                Op::Park => { if !send(mouse(0, 32000, 32000, 0, 0)) { return } self.parked = Some(now) }
+                Op::Place(x, y) => {
+                    // After a rest the tablet moves its pointer by exactly the slow gain, however far that is.
+                    if !self.parked.is_some_and(|t| now - t >= self.config.settle) || !send(mouse(self.sent_buttons, *x, *y, 0, 0)) { return }
+                    self.parked = None; self.last_move = now; moved = true;
+                }
                 Op::Wheel(v, h) => if !send(mouse(self.sent_buttons, 0, 0, *v, *h)) { return },
                 Op::Move(x, y) => {
                     if moved { return }
@@ -175,14 +175,15 @@ impl Engine {
         if now - self.last_push > 0.3 || self.push_edge != Some(c.edge) { self.push = 0.0 }
         self.push += c.edge.outward(dx, dy); self.last_push = now; self.push_edge = Some(c.edge);
         if self.push < self.config.push_to_enter { return false }
-        self.remote = true; self.push = 0.0; self.door = Some(c); self.ops.clear();
+        self.remote = true; self.push = 0.0; self.door = Some(c);
         self.rest = (0.0, 0.0); self.notch = (0.0, 0.0); self.ctrl_taps.clear(); self.sent_buttons = 0;
         let (w, h, t) = (self.config.width, self.config.height, self.tile);
         let (fx, fy) = ((x - t.x) / t.w * w, (y - t.y) / t.h * h);
-        self.pad = match c.edge { Edge::Right => (8.0, fy), Edge::Left => (w - 8.0, fy), Edge::Bottom => (fx, 8.0), Edge::Top => (fx, h - 8.0) };
-        let (far_x, far_y) = (c.edge == Edge::Left, c.edge == Edge::Top); // which corner to start from
-        self.slam = Some(mouse(0, if far_x { 32000 } else { -32000 }, if far_y { 32000 } else { -32000 }, 0, 0));
-        self.jump = (if far_x { self.pad.0 - w } else { self.pad.0 }, if far_y { self.pad.1 - h } else { self.pad.1 });
+        self.pad = match c.edge { Edge::Right => (0.0, fy), Edge::Left => (w - 8.0, fy), Edge::Bottom => (fx, 0.0), Edge::Top => (fx, h - 8.0) };
+        // From the corner to there in one report. An edge across the tablet is overshot: the tablet stops the pointer at it.
+        let counts = |to: f64, size: f64| if to == 0.0 { -32000 } else { ((to - (size - 1.0)) / SLOW_GAIN).round() as i32 };
+        if self.parked.is_none() && !self.ops.iter().any(|o| matches!(o, Op::Park)) { self.ops.push_back(Op::Park) }
+        self.ops.push_back(Op::Place(counts(self.pad.0, w), counts(self.pad.1, h)));
         self.changes.push(Change::Entered);
         true
     }
@@ -279,6 +280,8 @@ mod tests {
                 "k" => taken = e.handle(Input::Key { usage: a[0] as u8, down: a[1] != 0.0, repeated: a[2] != 0.0 }, now),
                 "s" => taken = e.handle(Input::Scroll { v: a[0], h: a[1] }, now),
                 "a" => e.set_available(a[0] != 0.0),
+                "l" => e.unlink(),
+                "u" => e.unpark(),
                 "p" => e.pump(now, |r| { if a[0] != 0.0 { sent += &format!(" {}:{}", r.id, r.bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()) } a[0] != 0.0 }),
                 _ => panic!("unknown step {kind}"),
             }

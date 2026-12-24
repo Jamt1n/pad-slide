@@ -230,7 +230,7 @@ fn label(h: HWND) {
     let l = language();
     let set = |c: HWND, text: Text| unsafe { let _ = SetWindowTextW(c, &HSTRING::from(text.get(l))); };
     set(h, words::TITLE);
-    for (id, text) in [(HINT, words::HINT), (TABLET_LABEL, words::TABLET), (RESOLUTION_LABEL, words::RESOLUTION), (TURN, words::ROTATE), (COPY, words::COPY)] { set(item(h, id), text) }
+    for (id, text) in [(TABLET_LABEL, words::TABLET), (RESOLUTION_LABEL, words::RESOLUTION), (TURN, words::ROTATE), (COPY, words::COPY)] { set(item(h, id), text) }
 }
 
 fn item(h: HWND, id: i32) -> HWND { unsafe { GetDlgItem(Some(h), id).unwrap_or_default() } }
@@ -242,6 +242,7 @@ fn refresh(h: HWND) {
     let (hosts, device, width, height, l) = { let s = lock(&SETTINGS); (lock(&HOSTS).clone(), s.device.clone(), s.width, s.height, s.language) };
     unsafe {
         let _ = SetDlgItemTextW(h, STATUS_LINE, &HSTRING::from(if ENABLED.load(SeqCst) { status } else { words::PAUSED }.get(l)));
+        let _ = SetDlgItemTextW(h, HINT, &HSTRING::from(if device.is_empty() { words::PAIR_FIRST } else { words::HINT }.get(l)));
         let list = item(h, DEVICES);
         if SendMessageW(list, CB_GETDROPPEDSTATE, None, None).0 == 0 { // not while the user is choosing
             SendMessageW(list, CB_RESETCONTENT, None, None);
@@ -261,6 +262,7 @@ fn resize(h: HWND, width: f64, height: f64) {
     if (width, height) != (a, b) && (320.0..=10000.0).contains(&width) && (320.0..=10000.0).contains(&height) {
         capture::leave("size changed");
         { let mut s = lock(&SETTINGS); s.width = width; s.height = height; s.save() }
+        lock(&ENGINE).unpark();
         arrange();
     }
     refresh(h);

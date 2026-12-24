@@ -10,8 +10,8 @@ First use
    More info > Run anyway. The app has no paid signing certificate.
 2. Read the status at the bottom left of the window. If the adapter is not supported, use a USB adapter with
    Bluetooth 5.0 or later.
-3. On the tablet, open the Bluetooth settings and tap the name of this PC to pair. If the two were paired before,
-   remove the old pairing first.
+3. Pair the tablet, as the top of the window tells you. On the tablet, open the Bluetooth settings and tap the
+   name of this PC. If the two were paired before, remove the old pairing first.
 4. Check the resolution, then drag the grey tablet to where the real one stands. The pointer can cross where the
    line is orange.
 
