@@ -13,7 +13,7 @@ func log(_ s: String) {                           // connection and crossing eve
 
 /// Hides and freezes the Mac's cursor while the tablet is being controlled.
 final class Cursor {
-    private var parked = false
+    private var parked = false, jump = Jump()
     private lazy var canHide: Bool = {            // private WindowServer property
         guard let conn = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_CGSDefaultConnection"), let set = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGSSetConnectionProperty") else { return false }
         typealias Conn = @convention(c) () -> Int32
@@ -21,15 +21,21 @@ final class Cursor {
         let id = unsafeBitCast(conn, to: Conn.self)()
         return unsafeBitCast(set, to: SetProperty.self)(id, id, "SetsCursorInBackground" as CFString, kCFBooleanTrue) == 0
     }()
-    /// macOS does not always let an app in the background hide the cursor, so it also goes to the right end of the desktop.
+    /// macOS does not always let an app in the background hide the cursor, so it also goes where it can hardly be seen.
     func park(at p: CGPoint?) {
         guard !parked else { return }; parked = true
-        CGAssociateMouseAndMouseCursorPosition(0); if let p { CGWarpMouseCursorPosition(p) }; if canHide { CGDisplayHideCursor(CGMainDisplayID()) }
+        CGAssociateMouseAndMouseCursorPosition(0); jump = Jump(); if let p { put(at: p) }; if canHide { CGDisplayHideCursor(CGMainDisplayID()) }
     }
     func restore(to p: CGPoint) {
         guard parked else { return }; parked = false
-        CGWarpMouseCursorPosition(p); CGAssociateMouseAndMouseCursorPosition(1); if canHide { CGDisplayShowCursor(CGMainDisplayID()) }
+        put(at: p); CGAssociateMouseAndMouseCursorPosition(1); if canHide { CGDisplayShowCursor(CGMainDisplayID()) }
     }
+    private func put(at p: CGPoint) {
+        if let from = CGEvent(source: nil)?.location { jump = Jump(x: p.x - from.x, y: p.y - from.y) }
+        CGWarpMouseCursorPosition(p)
+    }
+    /// How far the mouse itself moved.
+    func movement(_ e: CGEvent) -> (dx: Double, dy: Double) { jump.removed(e.getDoubleValueField(.mouseEventDeltaX), e.getDoubleValueField(.mouseEventDeltaY)) }
 }
 
 final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManagerDelegate {
@@ -210,7 +216,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
         for c in engine.takeChanges() {
             changed = true
             switch c {
-            case .entered: log("to tablet"); cursor.park(at: Layout.outOfSight(screens.map(\.frame)))
+            case let .entered(edge): log("to tablet"); cursor.park(at: Layout.outOfSight(from: edge, screens.map(\.frame)))
             case let .left(x, y, why): log("to Mac: \(why)"); cursor.restore(to: CGPoint(x: x, y: y))
             }
         }
@@ -254,7 +260,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
     private func decode(_ type: CGEventType, _ e: CGEvent) -> Input? {
         switch type {
         case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
-            return .motion(dx: e.getDoubleValueField(.mouseEventDeltaX), dy: e.getDoubleValueField(.mouseEventDeltaY), x: e.location.x, y: e.location.y, dragging: type != .mouseMoved)
+            let (dx, dy) = cursor.movement(e)
+            return .motion(dx: dx, dy: dy, x: e.location.x, y: e.location.y, dragging: type != .mouseMoved)
         case .leftMouseDown: return .button(0, down: true)
         case .leftMouseUp: return .button(0, down: false)
         case .rightMouseDown: return .button(1, down: true)

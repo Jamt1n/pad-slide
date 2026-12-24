@@ -38,8 +38,12 @@ enum Layout {
         } }
     }
 
-    /// Where a pointer can hardly be seen: its arrow hangs to the right of its tip, so only a thin line of it is left on the screen.
-    static func outOfSight(_ displays: [CGRect]) -> CGPoint? { displays.max { $0.maxX < $1.maxX }.map { CGPoint(x: $0.maxX - 0.02, y: $0.midY) } }
+    /// Where to put the Mac's cursor while the pointer is on the tablet. Its arrow hangs down and to the right of its tip,
+    /// so at a right or bottom edge only a thin line of it is left on the screen: there it stays (nil).
+    static func outOfSight(from door: Edge, _ displays: [CGRect]) -> CGPoint? {
+        guard door == .left || door == .top else { return nil }
+        return displays.max { $0.maxX < $1.maxX }.map { CGPoint(x: $0.maxX - 0.02, y: $0.midY) }
+    }
 
     /// The nearest place where the tile touches a display and overlaps none; lines up with corners and centres when close.
     static func snap(_ t: CGRect, _ displays: [CGRect]) -> CGRect {

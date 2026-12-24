@@ -92,7 +92,7 @@ func writeTrace(_ path: String) {
         r = Rig(edge)
         for visit in 1...2 {
             let i = r.sent.count
-            r.enter(0.25, times: 4); check(r.e.remote && r.e.takeChanges() == [.entered], "\(edge): entered")
+            r.enter(0.25, times: 4); check(r.e.remote && r.e.takeChanges() == [.entered(edge)], "\(edge): entered")
             let new = r.sent[i...].map { $0 }, want = Report.mouse(0, place.0, place.1)
             check(new == (visit == 1 ? [Engine.corner, want] : [want]), "\(edge), visit \(visit): got \(new) want \(want)")
             for _ in 0..<5 { r.move(back.0, back.1) }; check(r.e.remote, "\(edge): a small push back stays"); for _ in 0..<3 { r.move(back.0, back.1) }; check(!r.e.remote, "\(edge): pushed back")
@@ -122,8 +122,12 @@ func writeTrace(_ path: String) {
     r.enter(0.1); r.move(500, 0); for _ in 0..<12 { r.move(0, -20) }; check(!r.e.remote, "in through one, out through the other"); if case let .left(x, y, _)? = r.e.takeChanges().last { check(x > 3000 && y == 1077, "onto the second display: \(x),\(y)") }
 
     // Arranging: whatever is dropped where, the tablet touches a display, overlaps none, and stays put when snapped again.
-    let left = CGRect(x: -1920, y: 100, width: 1920, height: 1080), spot = Layout.outOfSight([left, Rig.main])!
-    check(Rig.main.contains(spot) && Rig.main.maxX - spot.x < 0.1, "the cursor waits at the right end of the desktop: \(spot)"); check(Layout.outOfSight([]) == nil, "no display, no place")
+    let left = CGRect(x: -1920, y: 100, width: 1920, height: 1080), spot = Layout.outOfSight(from: .left, [left, Rig.main])!
+    check(Rig.main.contains(spot) && Rig.main.maxX - spot.x < 0.1, "the cursor waits at the right end of the desktop: \(spot)"); check(Layout.outOfSight(from: .top, []) == nil, "no display, no place")
+    check(Layout.outOfSight(from: .right, [Rig.main]) == nil && Layout.outOfSight(from: .bottom, [Rig.main]) == nil, "at a right or bottom edge it is out of sight already")
+    var jump = Jump(x: 2558, y: -300); let seen = [(-3.0, 1.0), (-90, 40), (2556, -298), (-3, 1), (2000, -300)].map { jump.removed($0.0, $0.1) }
+    check(seen.map(\.dx) == [-3, -90, -2, -3, 2000] && seen.map(\.dy) == [1, 40, 2, 1, -300], "putting the cursor elsewhere is not a movement, and is taken out once: \(seen)")
+    jump = Jump(); check(jump.removed(0, 0) == (0, 0) && jump.removed(5, -4) == (5, -4), "without a jump movements stay as they are")
     let below = Layout.contacts(Rig.beside(.bottom), [Rig.main])[0]   // 502-2059 along the bottom
     check(below.touches(700, 1439.98) && !below.touches(400, 1439.98) && !below.touches(700, 1400), "touches only at its own stretch of the edge")
     let near = Layout.snap(CGRect(x: 2500, y: 245, width: 1557, height: 973), [Rig.main]); check(near == Rig.beside(.right), "dropped near the middle of the right side: \(near)")

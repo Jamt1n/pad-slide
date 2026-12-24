@@ -42,7 +42,18 @@ enum Input {
     case other                                    // trackpad gestures and the like
 }
 
-enum Change: Equatable { case entered; case left(x: Double, y: Double, why: String) }
+enum Change: Equatable { case entered(Edge); case left(x: Double, y: Double, why: String) }
+
+/// macOS reports the distance the cursor was put elsewhere as if the mouse had moved it: one of the next movements carries it.
+struct Jump {
+    var x = 0.0, y = 0.0
+    /// The movement without the jump. Until the jump shows up, movements pass unchanged.
+    mutating func removed(_ dx: Double, _ dy: Double) -> (dx: Double, dy: Double) {
+        guard hypot(dx - x, dy - y) < hypot(x, y) / 2 else { return (dx, dy) }
+        defer { self = Jump() }
+        return (dx - x, dy - y)
+    }
+}
 
 struct Report: Equatable {
     var id: UInt8, bytes: [UInt8]
@@ -177,7 +188,7 @@ struct Engine {
         func counts(_ to: Double, _ size: Double) -> Int { to == 0 ? -32000 : Int(((to - (size - 1)) / Acceleration.slowGain).rounded()) }
         if parked == nil, !ops.contains(.park) { ops.append(.park) }
         ops.append(.place(counts(pad.x, w), counts(pad.y, h)))
-        changes.append(.entered)
+        changes.append(.entered(c.edge))
         return true
     }
 
