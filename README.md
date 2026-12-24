@@ -63,12 +63,12 @@ The full guides are [mac/Install.txt](mac/Install.txt) and [win/Guide.txt](win/G
 
 ## Updates
 
-PadSlide looks for a new version once a day. To look at once, click the PadSlide icon, then **Check for Updates…**. To stop the daily check, turn off **Check for updates every day** in the same menu.
+PadSlide looks for a new version when it starts, and then once a day. To look at once, click the PadSlide icon, then **Check for Updates…**. To stop this, turn off **Check for updates every day** in the same menu.
 
 - **Mac:** a dot on the menu bar icon tells you that a new version is there. Click the icon, then **Update to … and Restart**. PadSlide installs only a version that carries the same signature as your copy. macOS keeps the permissions.
 - **Windows:** a notification tells you. The program has no signature to check, so it opens the download page and you replace `PadSlide.exe` yourself.
 
-**From version 0.4 or older,** download the new version by hand, once. On a Mac, you must also allow Accessibility again, because the signature has changed. If PadSlide is already in the Accessibility list, remove it with the **−** button first.
+**From version 0.4 or older,** download the new version by hand, once. On a Mac, you must also allow Bluetooth and Accessibility again, because the signature has changed. If PadSlide is already in the Accessibility list, remove it with the **−** button first.
 
 ## Use
 
@@ -110,7 +110,7 @@ The icon is in the menu bar on a Mac and in the tray on Windows, where you right
 ## Safety and privacy
 
 - A paired tablet accepts clicks and keystrokes from your computer. Pair only with devices that you own, and unpair a device that you no longer use.
-- PadSlide connects to the internet only for updates. The daily check opens the address of the [latest release](../../releases/latest) on GitHub, and an update on a Mac downloads the file from there. As with every download, GitHub sees your IP address, the version of PadSlide, and on a Mac the version of the system. PadSlide sends nothing else.
+- PadSlide connects to the internet only for updates. When it starts, and then once a day, it opens the address of the [latest release](../../releases/latest) on GitHub, and an update on a Mac downloads the file from there. As with every download, GitHub sees your IP address, the version of PadSlide, and on a Mac the version of the system. PadSlide sends nothing else.
 - The log records connections and crossings. It never records what you type.
 
 ## How it works
