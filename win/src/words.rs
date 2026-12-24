@@ -44,6 +44,9 @@ pub const UNNAMED: Text = t("Unnamed device", "未命名设备");
 pub const NO_DEVICES: Text = t("Not connected yet", "还没有连接");
 pub const START_WITH_WINDOWS: Text = t("Start with Windows", "开机启动");
 pub const STUCK: Text = t("Stuck? Press left Ctrl three times to return to the PC", "卡住时：连按三下左 Ctrl 回到电脑");
+pub const CHECK_NOW: Text = t("Check for updates…", "检查更新…");
+pub const CHECK_DAILY: Text = t("Check for updates every day", "每天自动检查更新");
+pub const CHECK_FAILED: Text = t("PadSlide could not find out whether there is a new version. Check your internet connection and try again.", "没能查到有没有新版本。请检查网络后再试。");
 pub const NO_BLUETOOTH: Text = t("This PC has no Bluetooth, or its Bluetooth driver is missing.", "这台电脑没有蓝牙，或蓝牙驱动没装好");
 pub const BLUETOOTH_OFF: Text = t("Bluetooth is off on this PC. Turn it on.", "电脑的蓝牙没有打开，请先打开");
 pub const NO_PERIPHERAL: Text = t("This Bluetooth adapter cannot act as a keyboard and mouse (no low energy peripheral role). Try a USB adapter with Bluetooth 5.0 or later.", "这台电脑的蓝牙适配器不能当键盘鼠标用（不支持低功耗外设模式）。换一个蓝牙 5.0 以上的 USB 适配器再试");
@@ -54,6 +57,10 @@ pub fn display(n: usize, w: f64, h: f64) -> Text {
     if n == 1 { made(format!("Main display {w}×{h}"), format!("主显示器 {w}×{h}")) } else { made(format!("Display {n} {w}×{h}"), format!("显示器 {n} {w}×{h}")) }
 }
 pub fn pointer_speed(name: &Text) -> Text { made(format!("Pointer speed: {}", name.en), format!("指针速度：{}", name.zh)) }
+pub fn newest(version: &str) -> Text { made(format!("PadSlide {version} is the newest version."), format!("PadSlide {version} 已经是最新版本。")) }
+pub fn available(version: &str) -> Text { made(format!("PadSlide {version} is available. Open the download page?"), format!("PadSlide 有新版本 {version}。打开下载页吗？")) }
+pub fn click_to_download(version: &str) -> Text { made(format!("PadSlide {version} is available. Click here to open the download page."), format!("PadSlide 有新版本 {version}，点这里打开下载页。")) }
+pub fn download(version: &str) -> Text { made(format!("Download {version}…"), format!("下载 {version}…")) }
 pub fn cannot_publish(error: &str) -> Text { made(format!("Cannot publish the keyboard and mouse service: {error}"), format!("无法发布键鼠服务：{error}")) }
 pub fn cannot_create_part(id: u16, error: &str) -> Text {
     made(format!("Cannot create part {id:#x} of the keyboard and mouse service: {error}"), format!("无法创建键鼠服务的 {id:#x}：{error}"))
@@ -74,9 +81,10 @@ mod tests {
 
     fn all() -> Vec<Text> {
         let mut v = vec![PAUSED, CONNECTED, TABLET, RESOLUTION, ROTATE, HINT, PAIR_FIRST, TITLE, ENABLE, ARRANGE, SLOW, MEDIUM, FAST, LANGUAGE, QUIT, COPY, COPIED,
-            UNNAMED, NO_DEVICES, START_WITH_WINDOWS, STUCK, NO_BLUETOOTH, BLUETOOTH_OFF, NO_PERIPHERAL, STARTING];
+            UNNAMED, NO_DEVICES, START_WITH_WINDOWS, STUCK, NO_BLUETOOTH, BLUETOOTH_OFF, NO_PERIPHERAL, STARTING, CHECK_NOW, CHECK_DAILY, CHECK_FAILED];
         v.extend([display(1, 1920.0, 1080.0), display(2, 1920.0, 1080.0), pointer_speed(&SLOW), cannot_publish("x"), cannot_create_part(0x2a4d, "x"),
-            cannot_create_descriptor("x"), bluetooth_error("x", 1), waiting_to_pair("PC"), waiting_to_reconnect("PC")]);
+            cannot_create_descriptor("x"), bluetooth_error("x", 1), waiting_to_pair("PC"), waiting_to_reconnect("PC"),
+            newest("0.5"), available("0.5"), click_to_download("0.5"), download("0.5")]);
         v
     }
 

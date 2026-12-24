@@ -1,19 +1,22 @@
 #!/bin/sh
 # Test, build and sign PadSlide.app into ./build. `build.sh dmg` also makes ../dist/PadSlide-<version>-mac.dmg.
-# macOS ties the permissions to the signature, so the same identity is used every time.
+# macOS ties the permissions to the signature, so the same identity is used every time: the release certificate
+# (certificate.sh), else an Apple Development certificate, else none.
 set -eu
 cd "$(dirname "$0")"
-VERSION=0.5
+VERSION=$(cat ../VERSION)
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
-SIGN_ID=${SIGN_ID:-$(security find-identity -v -p codesigning | awk '/Apple Development/ {print $2; exit}')}
+ids=$(security find-identity -p codesigning)
+SIGN_ID=${SIGN_ID:-$(echo "$ids" | awk '/"PadSlide Release"/ {print $2; exit}')}
+SIGN_ID=${SIGN_ID:-$(echo "$ids" | awk '/Apple Development/ {print $2; exit}')}
 APP=build/PadSlide.app
 mkdir -p $APP/Contents/MacOS $APP/Contents/Resources
-xcrun swiftc -O -swift-version 5 -parse-as-library Layout.swift Words.swift Steps.swift Core.swift Tests.swift -o build/tests
+xcrun swiftc -O -swift-version 5 -parse-as-library Layout.swift Words.swift Steps.swift Release.swift Core.swift Tests.swift -o build/tests
 build/tests
 for arch in arm64 x86_64; do (                        # Apple silicon and Intel, macOS 13 and later
   t="$arch-apple-macos13.0"
   xcrun clang -target $t -fobjc-arc -Wall -Wno-deprecated-declarations -O2 -c BTLink.m -o build/BTLink-$arch.o
-  xcrun swiftc -target $t -O -swift-version 5 -parse-as-library -import-objc-header BTLink.h Layout.swift Words.swift Steps.swift Core.swift Arrange.swift Setup.swift App.swift build/BTLink-$arch.o \
+  xcrun swiftc -target $t -O -swift-version 5 -parse-as-library -import-objc-header BTLink.h Layout.swift Words.swift Steps.swift Release.swift Core.swift Arrange.swift Setup.swift Update.swift App.swift build/BTLink-$arch.o \
     -framework Cocoa -framework Carbon -framework IOBluetooth -framework CoreBluetooth -framework ServiceManagement -o build/PadSlide-$arch ) & pids="${pids:-} $!"; done
 for p in $pids; do wait $p; done
 lipo -create build/PadSlide-arm64 build/PadSlide-x86_64 -output $APP/Contents/MacOS/PadSlide

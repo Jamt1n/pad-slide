@@ -63,6 +63,15 @@ PadSlide 刚做出来，测过的设备很少。
 
 **界面默认是英文。** 在 Mac 的设置向导右上角就能换成中文。也可以点 PadSlide 图标，在「Language (语言)」里选「中文」。
 
+## 更新
+
+PadSlide 每天检查一次有没有新版本。想马上检查，点 PadSlide 图标 →「检查更新…」。不想让它自动检查，在同一个菜单里关掉「每天自动检查更新」。
+
+- **Mac：** 有新版本时，菜单栏图标上会多一个小圆点。点图标 →「更新到 … 并重启」就行。PadSlide 只会装签名和你现在这份相同的版本，更新后权限还在。
+- **Windows：** 有新版本时会弹出通知。程序没有签名可以核对，所以只帮你打开下载页，下载后自己替换 `PadSlide.exe`。
+
+**从 0.4 或更早的版本升级，** 要自己下载一次新版。签名换了，所以 Mac 上还要重新允许「辅助功能」。列表里已经有 PadSlide 的话，先选中它，点「−」移除。
+
 ## 使用
 
 | 想做什么 | 怎么做 |
@@ -103,7 +112,7 @@ PadSlide 刚做出来，测过的设备很少。
 ## 安全和隐私
 
 - 配对之后，平板会接受这台电脑的点击和打字。只和自己的设备配对，不用了就取消配对。
-- PadSlide 不连接互联网。
+- PadSlide 只为更新联网：每天打开一次 GitHub 上[最新版本](../../releases/latest)的地址，在 Mac 上更新时再从那里下载文件。和平时下载东西一样，GitHub 能看到你的 IP 地址和 PadSlide 的版本，在 Mac 上还有系统的版本。除此之外什么都不发送。
 - 日志只记连接和滑动，不记你打的字。
 
 ## 原理
@@ -126,7 +135,9 @@ rustup target add x86_64-pc-windows-gnu
 sh win/build.sh                  # 测试、编译，在 dist/ 生成 .zip
 ```
 
-`SIGN_ID=-` 表示签名里不带你的名字，但每次重编后都要重新允许「辅助功能」。如果你有 Apple Development 证书，去掉 `SIGN_ID` 就能保住权限。那种签名里有你的 Apple 账号邮箱，不要发给别人。
+`SIGN_ID=-` 表示签名不属于任何人。这样每次重编后都要重新允许「辅助功能」，软件也不能自己更新。想避免这两点，运行一次 `sh mac/certificate.sh`，以后去掉 `SIGN_ID`。证书留在你的钥匙串里，不带你的名字。没有这张证书时，会改用你的 Apple Development 证书（如果有）。那种签名里有你的 Apple 账号邮箱，不要发给别人。
+
+要发布一个版本：把版本号写进 `VERSION`，提交，再运行 `sh release.sh NOTES.md`。它会从一份干净的副本编译两个版本，核对签名和版本号，并在文件、提交记录和安装包里查找个人内容。加上 `--publish` 才会传到 GitHub。如果你要发布自己的版本，记得改掉 `mac/Update.swift` 和 `win/src/update.rs` 里的地址。
 
 | 路径 | 内容 |
 |---|---|
@@ -134,6 +145,7 @@ sh win/build.sh                  # 测试、编译，在 dist/ 生成 .zip
 | `mac/BTLink.m` | Mac 的蓝牙连接 |
 | `mac/App.swift`、`mac/Arrange.swift` | 菜单、接管键鼠、排列窗口 |
 | `mac/Steps.swift`、`mac/Setup.swift` | 设置向导的三步，和向导窗口 |
+| `mac/Update.swift`、`win/src/update.rs` | 更新。版本号的规则在 `mac/Release.swift` 和 `win/src/release.rs` |
 | `mac/Words.swift`、`win/src/words.rs` | 界面上的全部文字，中英文都在这里 |
 | `win/src/engine.rs`、`win/src/layout.rs` | 同一套逻辑的 Rust 版 |
 | `win/src/ble.rs`、`win/src/capture.rs` | Windows 的蓝牙服务和接管键鼠 |

@@ -1,5 +1,5 @@
 //! Tray icon, arrangement window and start-up. Everything here runs on one thread.
-use crate::{ble, capture, state::*};
+use crate::{ble, capture, state::*, update};
 use padslide::layout::{self, Rect, PIXELS_PER_POINT};
 use padslide::words::{self, Language, Text};
 use std::cell::{Cell, RefCell};
@@ -46,7 +46,7 @@ pub fn run() {
             if let Ok(h) = FindWindowW(CLASS, None) { let _ = AllowSetForegroundWindow(ASFW_ANY); let _ = PostMessageW(Some(h), WM_SHOW_AGAIN, WPARAM(0), LPARAM(0)); }
             return;
         }
-        log(&format!("--- started {}", env!("CARGO_PKG_VERSION")));
+        log(&format!("--- started {VERSION}"));
         // Windows 11 makes the timers of a program with no visible window coarse, which would make the pointer jerky.
         let exact = PROCESS_POWER_THROTTLING_STATE { Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION, ControlMask: PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, StateMask: 0 };
         let _ = SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &exact as *const _ as _, size_of_val(&exact) as u32);
@@ -71,6 +71,7 @@ pub fn run() {
         refresh(h);
         capture::start(instance);
         ble::start();
+        update::start();
         if !std::env::args().any(|a| a == "--hidden") { let _ = ShowWindow(h, SW_SHOW); let _ = SetForegroundWindow(h); }
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
@@ -288,8 +289,9 @@ unsafe extern "system" fn window_proc(h: HWND, m: u32, a: WPARAM, b: LPARAM) -> 
             WM_STATE => { capture::check(); refresh(h) } // the link may have dropped while on the tablet
             WM_DISPLAYCHANGE => { capture::leave("displays changed"); arrange(); refresh(h) }
             WM_POWERBROADCAST if a.0 as u32 == PBT_APMSUSPEND => capture::leave("sleep"),
-            WM_TRAY => match (b.0 & 0xFFFF) as u32 { WM_LBUTTONUP => show(h), WM_RBUTTONUP => menu(h), _ => {} },
+            WM_TRAY => match (b.0 & 0xFFFF) as u32 { WM_LBUTTONUP => show(h), WM_RBUTTONUP => menu(h), NIN_BALLOONUSERCLICK => update::open_page(), _ => {} },
             WM_SHOW_AGAIN => show(h),
+            update::WM_CHECKED => checked(h, a.0 != 0, b.0 != 0),
             WM_CLOSE => { let _ = ShowWindow(h, SW_HIDE); } // stays in the tray: stopping the service makes Android need a manual reconnect
             WM_ENDSESSION if a.0 != 0 => { capture::leave("sign-out"); std::thread::sleep(std::time::Duration::from_millis(80)) }
             WM_DESTROY => PostQuitMessage(0),
@@ -316,6 +318,23 @@ fn tray(h: HWND, what: NOTIFY_ICON_MESSAGE) {
     }
 }
 
+/// GitHub answered, or did not. Unasked, a new version shows once per start as a notification.
+fn checked(h: HWND, asked: bool, answered: bool) {
+    thread_local! { static TOLD: RefCell<Option<String>> = const { RefCell::new(None) } }
+    let (found, l) = (lock(&update::FOUND).clone(), language());
+    unsafe {
+        if asked {
+            let (text, buttons) = match &found { _ if !answered => (words::CHECK_FAILED, MB_OK), None => (words::newest(VERSION), MB_OK), Some(v) => (words::available(v), MB_YESNO) };
+            if MessageBoxW(Some(h), &HSTRING::from(text.get(l)), w!("PadSlide"), buttons | MB_SETFOREGROUND) == IDYES { update::open_page() }
+        } else if let Some(v) = &found && TOLD.with_borrow(|t| t != &found) {
+            let mut d = NOTIFYICONDATAW { cbSize: size_of::<NOTIFYICONDATAW>() as u32, hWnd: h, uID: 1, uFlags: NIF_INFO, ..Default::default() };
+            for (to, text) in [(&mut d.szInfoTitle[..], "PadSlide"), (&mut d.szInfo[..], words::click_to_download(v).get(l))] { for (a, b) in to.iter_mut().zip(text.encode_utf16()) { *a = b } }
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
+        }
+    }
+    if found.is_some() { TOLD.set(found) }
+}
+
 fn menu(h: HWND) {
     unsafe {
         let Ok(m) = CreatePopupMenu() else { return };
@@ -332,6 +351,9 @@ fn menu(h: HWND) {
             for (i, x) in Language::ALL.into_iter().enumerate() { let _ = AppendMenuW(sub, MF_STRING | if x == l { MF_CHECKED } else { MF_UNCHECKED }, 20 + i, &HSTRING::from(x.name())); }
             let _ = AppendMenuW(m, MF_POPUP, sub.0 as usize, &HSTRING::from(words::LANGUAGE.get(l))); // destroyed with the menu
         }
+        let found = lock(&update::FOUND).clone();
+        add(5, found.as_ref().map_or(words::CHECK_NOW, |v| words::download(v)).get(l), false, true);
+        add(6, words::CHECK_DAILY.get(l), lock(&SETTINGS).updates, true);
         add(3, words::START_WITH_WINDOWS.get(l), starts_at_login(), true);
         add(0, words::STUCK.get(l), false, false);
         add(4, words::QUIT.get(l), false, true);
@@ -345,6 +367,8 @@ fn menu(h: HWND) {
             2 => show(h),
             3 => set_login(!starts_at_login()),
             4 => { let _ = DestroyWindow(h); }
+            5 => if found.is_some() { update::open_page() } else { update::ask() },
+            6 => { let mut s = lock(&SETTINGS); s.updates = !s.updates; s.save() }
             10..=12 => { { let mut s = lock(&SETTINGS); s.speed = SPEEDS[picked - 10].1; s.save() } arrange() }
             20..=21 => { { let mut s = lock(&SETTINGS); s.language = Language::ALL[picked - 20]; s.save() } label(h); refresh(h) }
             _ => {}
@@ -371,7 +395,7 @@ fn copy(h: HWND) {
     let (mut v, mut n) = (1u32, 4u32);
     let blocked = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, w!(r"SOFTWARE\Policies\Microsoft\Bluetooth"), w!("AllowAdvertising"), RRF_RT_REG_DWORD, None, Some(&mut v as *mut _ as _), Some(&mut n)) } == ERROR_SUCCESS && v == 0;
     let lines: Vec<String> = lock(&RECENT).iter().cloned().collect();
-    let text = format!("PadSlide {} · Windows build {build} · Bluetooth advertising blocked by policy: {}\r\nStatus: {}\r\n{}\r\n", env!("CARGO_PKG_VERSION"), if blocked { "yes" } else { "no" }, lock(&STATUS).en, lines.join("\r\n"));
+    let text = format!("PadSlide {} · Windows build {build} · Bluetooth advertising blocked by policy: {}\r\nStatus: {}\r\n{}\r\n", VERSION, if blocked { "yes" } else { "no" }, lock(&STATUS).en, lines.join("\r\n"));
     let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
     unsafe {
         if OpenClipboard(Some(h)).is_err() { return }

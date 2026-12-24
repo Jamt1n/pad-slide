@@ -4,6 +4,9 @@ Push this Mac's pointer past the edge of the screen to use your tablet with the 
 The tablet needs no app.
 You need macOS 13 or later, and Bluetooth on both devices.
 
+Coming from version 0.4 or older? macOS asks for the Accessibility permission again. If PadSlide is already in the
+Accessibility list, remove it with the - button first. Later updates keep the permission.
+
 First use
 1. Drag PadSlide into the Applications folder, then open it.
 2. If macOS says that it cannot check the app, open System Settings > Privacy & Security, scroll to the bottom,
@@ -21,4 +24,6 @@ Daily use
 - To go to the tablet, move the pointer past the orange line. To come back, move it the other way.
 - The left Command key acts as Ctrl on the tablet, so Command+C and Command+V still copy and paste.
 - If the pointer is stuck, press the left Ctrl key three times. You are back on the Mac.
+- PadSlide looks for a new version once a day. A dot on the menu bar icon means that there is one: click the icon, then
+  Update. To stop the daily check, turn it off in the same menu.
 - The menu bar icon has the Set Up window, the arrangement, the pointer speed, the language, and Open at Login.

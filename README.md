@@ -61,6 +61,15 @@ To open the **Set Up** window again, click the PadSlide icon, then **Set Up…**
 
 The full guides are [mac/Install.txt](mac/Install.txt) and [win/Guide.txt](win/Guide.txt).
 
+## Updates
+
+PadSlide looks for a new version once a day. To look at once, click the PadSlide icon, then **Check for Updates…**. To stop the daily check, turn off **Check for updates every day** in the same menu.
+
+- **Mac:** a dot on the menu bar icon tells you that a new version is there. Click the icon, then **Update to … and Restart**. PadSlide installs only a version that carries the same signature as your copy. macOS keeps the permissions.
+- **Windows:** a notification tells you. The program has no signature to check, so it opens the download page and you replace `PadSlide.exe` yourself.
+
+**From version 0.4 or older,** download the new version by hand, once. On a Mac, you must also allow Accessibility again, because the signature has changed. If PadSlide is already in the Accessibility list, remove it with the **−** button first.
+
 ## Use
 
 | To do this | Do this |
@@ -101,7 +110,7 @@ The icon is in the menu bar on a Mac and in the tray on Windows, where you right
 ## Safety and privacy
 
 - A paired tablet accepts clicks and keystrokes from your computer. Pair only with devices that you own, and unpair a device that you no longer use.
-- PadSlide does not connect to the internet.
+- PadSlide connects to the internet only for updates. The daily check opens the address of the [latest release](../../releases/latest) on GitHub, and an update on a Mac downloads the file from there. As with every download, GitHub sees your IP address, the version of PadSlide, and on a Mac the version of the system. PadSlide sends nothing else.
 - The log records connections and crossings. It never records what you type.
 
 ## How it works
@@ -124,7 +133,9 @@ rustup target add x86_64-pc-windows-gnu
 sh win/build.sh                  # tests, builds, and writes the .zip to dist/
 ```
 
-`SIGN_ID=-` makes a signature without your name. macOS then forgets the Accessibility permission after each build. If you have an Apple Development certificate, leave `SIGN_ID` out to keep the permission. That signature contains your Apple ID email, so do not share such a build.
+`SIGN_ID=-` makes a signature that belongs to no one. macOS then forgets the Accessibility permission after each build, and the app cannot update itself. To avoid both, run `sh mac/certificate.sh` once and leave `SIGN_ID` out. The certificate stays in your keychain and holds no name. Without it, the build uses your Apple Development certificate if you have one. That signature contains your Apple ID email, so do not share such a build.
+
+To publish a version, write its number into `VERSION`, commit, and run `sh release.sh NOTES.md`. It builds both versions from a clean copy, checks the signature and the version, and looks for personal content in the files, the commits, and the packages. With `--publish`, it also puts them on GitHub. If you publish your own version, change the address in `mac/Update.swift` and `win/src/update.rs`.
 
 | Path | Contents |
 |---|---|
@@ -132,6 +143,7 @@ sh win/build.sh                  # tests, builds, and writes the .zip to dist/
 | `mac/BTLink.m` | Bluetooth connection on the Mac |
 | `mac/App.swift`, `mac/Arrange.swift` | Menu, event capture, and the **Arrange** window |
 | `mac/Steps.swift`, `mac/Setup.swift` | The set-up steps, and the **Set Up** window |
+| `mac/Update.swift`, `win/src/update.rs` | Updates. The version rules are in `mac/Release.swift` and `win/src/release.rs` |
 | `mac/Words.swift`, `win/src/words.rs` | Every text of the interface, in both languages |
 | `win/src/engine.rs`, `win/src/layout.rs` | The same logic in Rust |
 | `win/src/ble.rs`, `win/src/capture.rs` | Bluetooth service and event capture on Windows |

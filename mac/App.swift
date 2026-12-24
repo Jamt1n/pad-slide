@@ -48,6 +48,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
     private var tap: CFMachPort?, sender: DispatchSourceTimer?, activity: NSObjectProtocol?
     private var item: NSStatusItem!, signals: [DispatchSourceSignal] = []
     private var screens: [Screen] = [], window: ArrangeWindow?, guide: SetupWindow?
+    private lazy var updater = Updater { [weak self] in self?.refresh() }
     private var greeted = false, askedAccessibility = false, findable = false, macName = ""
     private var elsewhere = false, sharedEdge = false   // Universal Control has the pointer on another Mac or iPad; it took it at the tablet's edge
     private var reports = 0                       // sent since the pointer went over; the log compares with what the radio sent
@@ -55,8 +56,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
     private var now: Double { ProcessInfo.processInfo.systemUptime }
 
     func applicationDidFinishLaunching(_: Notification) {
-        log("--- started")
-        defaults.register(defaults: ["device": "", "width": 1920.0, "height": 1200.0, "speed": 2.25, "pointsPerNotch": 40.0, "pushToEnter": 1.0, "pushToExit": 8.0, "language": "en"])
+        log("--- started \(updater.version)")
+        defaults.register(defaults: ["device": "", "width": 1920.0, "height": 1200.0, "speed": 2.25, "pointsPerNotch": 40.0, "pushToEnter": 1.0, "pushToExit": 8.0, "language": "en", "checkForUpdates": true])
         Language.current = .from(defaults.string(forKey: "language"))
         loadConfig(); arrange()
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -73,7 +74,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
         notify_register_dispatch("user.uid.\(getuid()).com.apple.universalcontrol.inputstate", &token, .main) { [weak self] t in self?.universalControl(t) }
         universalControl(token)
         Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.watch() }
-        refresh(); greet()
+        Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in self?.lookForUpdate() }
+        refresh(); greet(); lookForUpdate()
     }
     func applicationShouldHandleReopen(_: NSApplication, hasVisibleWindows _: Bool) -> Bool { if setup.needed { showSetup() } else { showArrangement() }; return false }
 
@@ -208,8 +210,19 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
         engine.available = link.ready && enabled && tap != nil && note == nil && !elsewhere
         settle()
         let symbol = engine.remote ? "cursorarrow.rays" : "ipad.landscape"
-        item.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "PadSlide")
+        item.button?.image = icon(symbol, dot: updater.state != .none)
         item.button?.appearsDisabled = !engine.available
+    }
+
+    /// The dot says that a new version is waiting in the menu.
+    private func icon(_ name: String, dot: Bool) -> NSImage? {
+        guard let i = NSImage(systemSymbolName: name, accessibilityDescription: "PadSlide"), dot else { return NSImage(systemSymbolName: name, accessibilityDescription: "PadSlide") }
+        let size = NSSize(width: i.size.width + 4, height: i.size.height + 3)
+        let all = NSImage(size: size, flipped: false) { _ in
+            i.draw(in: NSRect(origin: .zero, size: i.size))
+            NSBezierPath(ovalIn: NSRect(x: size.width - 6, y: size.height - 6, width: 6, height: 6)).fill(); return true
+        }
+        all.isTemplate = true; all.accessibilityDescription = "PadSlide"; return all
     }
 
     private func leave(_ why: String) { engine.leave(why, at: now); settle() }
@@ -315,6 +328,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
         submenu(Words.speed.now) { m in for (t, v) in [(Words.slow, 1.6), (Words.medium, 2.25), (Words.fast, 3.0)] { add(t.now, #selector(setSpeed), on: engine.config.speed == v, value: v, to: m) } }
         submenu(Words.language.now) { m in for l in Language.allCases { add(l.name, #selector(setLanguage), on: Language.current == l, value: l.rawValue, to: m) } }
         menu.addItem(.separator())
+        switch updater.state {
+        case .none: add(Words.checkNow.now, #selector(checkForUpdate))
+        case let .found(r): add(updateTitle(r).now, #selector(update))
+        case let .loading(r): add(Words.downloading(r.version).now, nil)
+        }
+        add(Words.checkDaily.now, #selector(toggleUpdates), on: defaults.bool(forKey: "checkForUpdates"))
         add(Words.openAtLogin.now, #selector(toggleLogin), on: SMAppService.mainApp.status == .enabled)
         add(Words.stuck.now, nil)
         add(Words.quit.now, #selector(quit))
@@ -336,6 +355,34 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
         if shown, let old { showArrangement(); window!.topLeft = old.topLeft }
         let g = guide, open = g?.visible == true; guide = nil; g?.close()
         if open, let g { showSetup(); guide!.topLeft = g.topLeft }
+    }
+
+    // MARK: - Updates
+
+    private func lookForUpdate() { if defaults.bool(forKey: "checkForUpdates") { updater.daily(now) } }
+    @objc private func toggleUpdates() { defaults.set(!defaults.bool(forKey: "checkForUpdates"), forKey: "checkForUpdates"); lookForUpdate() }
+    @objc private func checkForUpdate() {
+        updater.check { [self] answered in
+            if !answered { tell(Words.checkFailed, Words.checkFailedHelp, Words.openPage) { NSWorkspace.shared.open(Updater.latest) } }
+            else if case let .found(r) = updater.state { tell(Words.available(r.version), nil, updateTitle(r)) { self.update() } }
+            else if updater.state == .none { tell(Words.newest(updater.version)) }
+        }
+    }
+    private func updateTitle(_ r: Release) -> Text { updater.canInstall ? Words.update(to: r.version) : Words.download(r.version) }
+    @objc private func update() {
+        guard case let .found(r) = updater.state else { return }
+        guard updater.canInstall else { NSWorkspace.shared.open(Updater.latest); return }
+        updater.install { [self] failure in
+            if failure == nil { Updater.restart() } else { tell(Words.updateFailed(r.version), Words.updateFailedHelp, Words.openPage) { NSWorkspace.shared.open(Updater.latest) } }
+        }
+    }
+    /// A message with one thing to do about it.
+    private func tell(_ what: Text, _ help: Text? = nil, _ button: Text? = nil, _ action: () -> Void = {}) {
+        let a = NSAlert(); a.messageText = what.now; a.informativeText = help?.now ?? ""
+        if let button { a.addButton(withTitle: button.now) }
+        a.addButton(withTitle: (button == nil ? Words.ok : Words.notNow).now)
+        NSApp.activate(ignoringOtherApps: true)
+        if a.runModal() == .alertFirstButtonReturn { action() }
     }
     @objc private func quit() { NSApp.terminate(nil) }
 }

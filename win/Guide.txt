@@ -22,6 +22,8 @@ Daily use
   speed, the language, Start with Windows, and Quit.
 - After you quit PadSlide or restart the PC, the tablet may not reconnect by itself. Tap the name of this PC in the
   tablet's Bluetooth settings.
+- PadSlide looks for a new version once a day and tells you with a notification. Quit PadSlide, then replace
+  PadSlide.exe with the new one. To stop the daily check, right-click the tray icon and turn it off.
 - While a window that runs as administrator is in front, Windows does not let PadSlide use the mouse and keyboard,
   so you cannot cross.
 

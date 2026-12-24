@@ -18,7 +18,7 @@ export RUSTFLAGS="-C target-feature=+crt-static --remap-path-prefix=$HOME=~" # k
 cargo build -q --release --target x86_64-pc-windows-gnu "$@"
 # With arguments (such as --features fake) this is a test build, which must not be handed out.
 [ $# -eq 0 ] || exit 0
-V=$(sed -n 's/^version = "\(.*\)\.0"$/\1/p' Cargo.toml)
+V=$(cat ../VERSION)
 D=target/PadSlide; mkdir -p "$D"; cp target/x86_64-pc-windows-gnu/release/padslide.exe "$D/PadSlide.exe"; cp Guide.txt 使用说明.txt "$D/"
 Z="../dist/PadSlide-$V-windows.zip"; [ ! -f "$Z" ] || mv "$Z" target/previous.zip
 # Python's zip marks names as UTF-8, so Windows shows the Chinese file name correctly.

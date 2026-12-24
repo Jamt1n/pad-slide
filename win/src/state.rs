@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
+pub const VERSION: &str = env!("PADSLIDE_VERSION"); // from ../VERSION
 pub static ENGINE: LazyLock<Mutex<Engine>> = LazyLock::new(Mutex::default);
 pub static WAKE: Condvar = Condvar::new(); // with ENGINE: there is something to send
 /// The name the tablet shows for this PC.
@@ -31,12 +32,12 @@ pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| 
 pub fn tell_window() { let h = WINDOW.load(SeqCst); if h != 0 { unsafe { let _ = PostMessageW(Some(HWND(h as _)), WM_STATE, WPARAM(0), LPARAM(0)); } } }
 pub fn set_status(s: Text) { let mut now = lock(&STATUS); if *now != s { log(&format!("status: {}", s.en)); *now = s; drop(now); tell_window() } }
 
-pub struct Settings { pub device: String, pub width: f64, pub height: f64, pub speed: f64, pub tile: Option<(f64, f64)>, pub language: Language }
+pub struct Settings { pub device: String, pub width: f64, pub height: f64, pub speed: f64, pub tile: Option<(f64, f64)>, pub language: Language, pub updates: bool }
 
 impl Settings {
     fn path() -> PathBuf { PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("PadSlide").join("settings.txt") }
     fn load() -> Settings {
-        let mut s = Settings { device: String::new(), width: 1920.0, height: 1200.0, speed: 2.25, tile: None, language: Language::En };
+        let mut s = Settings { device: String::new(), width: 1920.0, height: 1200.0, speed: 2.25, tile: None, language: Language::En, updates: true };
         let (mut x, mut y) = (None, None);
         for line in std::fs::read_to_string(Self::path()).unwrap_or_default().lines() {
             let Some((k, v)) = line.split_once('=') else { continue };
@@ -44,6 +45,7 @@ impl Settings {
             match (k, n) {
                 ("device", _) => s.device = v.into(),
                 ("language", _) => s.language = Language::parse(v),
+                ("updates", _) => s.updates = v != "off",
                 ("width", Some(n)) if n >= 320.0 => s.width = n,
                 ("height", Some(n)) if n >= 320.0 => s.height = n,
                 ("speed", Some(n)) if n > 0.0 => s.speed = n,
@@ -57,7 +59,7 @@ impl Settings {
     }
     pub fn save(&self) {
         let tile = self.tile.map(|(x, y)| format!("tile_x={x}\ntile_y={y}\n")).unwrap_or_default();
-        let text = format!("device={}\nwidth={}\nheight={}\nspeed={}\nlanguage={}\n{tile}", self.device, self.width, self.height, self.speed, self.language.code());
+        let text = format!("device={}\nwidth={}\nheight={}\nspeed={}\nlanguage={}\nupdates={}\n{tile}", self.device, self.width, self.height, self.speed, self.language.code(), if self.updates { "on" } else { "off" });
         let _ = std::fs::create_dir_all(Self::path().parent().unwrap());
         if let Err(e) = std::fs::write(Self::path(), text) { log(&format!("settings not saved: {e}")) }
     }

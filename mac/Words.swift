@@ -30,6 +30,21 @@ enum Words {
     static let language = Text(en: "Language (语言)", zh: "语言 (Language)")
     static let quit = Text(en: "Quit PadSlide", zh: "退出")
 
+    // Updates
+    static let checkNow = Text(en: "Check for Updates…", zh: "检查更新…")
+    static let checkDaily = Text(en: "Check for updates every day", zh: "每天自动检查更新")
+    static let checkFailed = Text(en: "The check for updates failed", zh: "没能检查更新"), checkFailedHelp = Text(en: "Check your internet connection and try again.", zh: "请检查网络后再试。")
+    static let openPage = Text(en: "Open Download Page", zh: "打开下载页")
+    static let ok = Text(en: "OK", zh: "好")
+    static let notNow = Text(en: "Not Now", zh: "以后再说")
+    static func available(_ version: String) -> Text { Text(en: "PadSlide \(version) is available", zh: "PadSlide 有新版本 \(version)") }
+    static func newest(_ version: String) -> Text { Text(en: "PadSlide \(version) is the newest version", zh: "PadSlide \(version) 已经是最新版本") }
+    static func update(to version: String) -> Text { Text(en: "Update to \(version) and Restart", zh: "更新到 \(version) 并重启") }
+    static func download(_ version: String) -> Text { Text(en: "Download \(version)…", zh: "下载 \(version)…") }
+    static func downloading(_ version: String) -> Text { Text(en: "Downloading \(version)…", zh: "正在下载 \(version)…") }
+    static func updateFailed(_ version: String) -> Text { Text(en: "PadSlide \(version) could not be installed", zh: "没能装上 PadSlide \(version)") }
+    static let updateFailedHelp = Text(en: "Your current version still works. You can also download the new one and drag it into Applications yourself.", zh: "现在的版本还能照常用。你也可以自己下载新版，再拖进「应用程序」。")
+
     // The set-up window
     static let setUp = Text(en: "Set Up…", zh: "设置向导…")
     static let setupTitle = Text(en: "PadSlide: Set Up", zh: "PadSlide 设置向导")
@@ -96,7 +111,8 @@ enum Words {
 
     /// For the tests. A new text goes in here too.
     static var all: [Text] {
-        [paused, connected, tablet, resolution, rotate, hint, windowTitle, enable, arrange, speed, slow, medium, fast, language, quit,
+        [checkNow, checkDaily, checkFailed, checkFailedHelp, updateFailedHelp, openPage, ok, notNow, available("0.5"), newest("0.5"), update(to: "0.5"), download("0.5"), downloading("0.5"), updateFailed("0.5"),
+         paused, connected, tablet, resolution, rotate, hint, windowTitle, enable, arrange, speed, slow, medium, fast, language, quit,
          chooseFirst, waiting, waitingShort, noPermission, noBluetooth, passwordField, sharedEdge, choose, display, openAtLogin, stuck, widthLabel, heightLabel, connected(past: nil),
          setUp, setupTitle, setupHead, setupLast, stepDone, allow, openSettings, bluetoothTitle, bluetoothStarting, bluetoothAsk, bluetoothRefused, bluetoothMissing, bluetoothOff, bluetoothOn,
          accessibilityTitle, accessibilityOff, accessibilityOn, pairTitle, pairLater, pair(with: "Mac"), connecting(to: "Mac")]

@@ -196,5 +196,12 @@ func writeTrace(_ path: String) {
         if ![.starting, .missing].contains(b), !d.allSatisfy({ $0 }) { check(s.steps.first { !$0.done }!.action != nil, "\(s): the next step has a button") }
     } } }
 
+    // Updates: which version is newer, and what GitHub's address says.
+    for (a, b, want) in [("0.6", "0.5", true), ("0.10", "0.9", true), ("1.0", "0.9.9", true), ("0.5.1", "0.5", true), ("0.5", "0.5", false), ("0.5.0", "0.5", false), ("0.5", "0.5.0", false), ("0.4", "0.5", false),
+                       ("", "0.5", false), ("0.6-beta", "0.5", false), ("0..6", "0.5", false), ("+1", "0.5", false), ("٦", "0.5", false), ("99999999999", "0.5", false)] { check(Release.newer(a, than: b) == want, "\(a) newer than \(b): \(want)") }
+    let named = { (s: String) in Release(URL(string: "https://github.com/a/b/releases" + s)!)?.version }
+    check(named("/tag/v0.6") == "0.6" && named("/tag/v0.10.1") == "0.10.1", "the version is in the address")
+    for s in ["", "/latest", "/tag/latest", "/tag/v", "/tag/v0.6-beta", "/tag/0.6", "/v0.6", "/tag/v0.6/x"] { check(named(s) == nil, "no version in \(s)") }
+
     print(failures == 0 ? "all checks passed" : "\(failures) failures"); exit(failures == 0 ? 0 : 1)
 } }
