@@ -11,31 +11,31 @@ func log(_ s: String) {                           // connection and crossing eve
     if let h = try? FileHandle(forWritingTo: url) { h.seekToEndOfFile(); h.write(data); try? h.close() } else { try? data.write(to: url) }
 }
 
-/// Hides and freezes the Mac's cursor while the tablet is being controlled.
+/// Hides and freezes the Mac's cursor while the tablet is being controlled, with the window server calls Universal Control makes.
 final class Cursor {
-    private var parked = false, jump = Jump()
-    private lazy var canHide: Bool = {            // private WindowServer property
-        guard let conn = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_CGSDefaultConnection"), let set = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGSSetConnectionProperty") else { return false }
-        typealias Conn = @convention(c) () -> Int32
-        typealias SetProperty = @convention(c) (Int32, Int32, CFString, CFTypeRef) -> Int32
-        let id = unsafeBitCast(conn, to: Conn.self)()
-        return unsafeBitCast(set, to: SetProperty.self)(id, id, "SetsCursorInBackground" as CFString, kCFBooleanTrue) == 0
-    }()
-    /// macOS does not always let an app in the background hide the cursor, so it also goes where it can hardly be seen.
-    func park(at p: CGPoint?) {
+    private var parked = false
+    private let connection: Int32, override: Override?
+    private typealias Override = @convention(c) (Int32, Bool) -> Int32
+
+    init() {
+        func find<T>(_ name: String, _: T.Type) -> T? { dlsym(UnsafeMutableRawPointer(bitPattern: -2), name).map { unsafeBitCast($0, to: T.self) } }
+        connection = find("CGSMainConnectionID", (@convention(c) () -> Int32).self)?() ?? 0
+        _ = find("CGSSetConnectionProperty", (@convention(c) (Int32, Int32, CFString, CFTypeRef) -> Int32).self)?(connection, connection, "SetsCursorInBackground" as CFString, kCFBooleanTrue)
+        // Otherwise the cursor does not move for a quarter of a second after it is put back.
+        _ = find("CGSSetLocalEventsSuppressionInterval", (@convention(c) (Int32, Double) -> Int32).self)?(connection, 0)
+        override = find("CGSSetDockCursorOverride", Override.self)
+    }
+    func park() {
         guard !parked else { return }; parked = true
-        CGAssociateMouseAndMouseCursorPosition(0); jump = Jump(); if let p { put(at: p) }; if canHide { CGDisplayHideCursor(CGMainDisplayID()) }
+        CGAssociateMouseAndMouseCursorPosition(0)
+        _ = override?(connection, true)           // without it, whether the cursor hides depends on the app in front
+        CGDisplayHideCursor(CGMainDisplayID())
     }
     func restore(to p: CGPoint) {
         guard parked else { return }; parked = false
-        put(at: p); CGAssociateMouseAndMouseCursorPosition(1); if canHide { CGDisplayShowCursor(CGMainDisplayID()) }
+        CGWarpMouseCursorPosition(p); CGAssociateMouseAndMouseCursorPosition(1)
+        CGDisplayShowCursor(CGMainDisplayID()); _ = override?(connection, false)
     }
-    private func put(at p: CGPoint) {
-        if let from = CGEvent(source: nil)?.location { jump = Jump(x: p.x - from.x, y: p.y - from.y) }
-        CGWarpMouseCursorPosition(p)
-    }
-    /// How far the mouse itself moved.
-    func movement(_ e: CGEvent) -> (dx: Double, dy: Double) { jump.removed(e.getDoubleValueField(.mouseEventDeltaX), e.getDoubleValueField(.mouseEventDeltaY)) }
 }
 
 final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManagerDelegate {
@@ -47,12 +47,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
     private var screens: [Screen] = [], window: ArrangeWindow?, guide: SetupWindow?
     private var greeted = false, askedAccessibility = false, findable = false, macName = ""
     private var elsewhere = false, sharedEdge = false   // Universal Control has the pointer on another Mac or iPad; it took it at the tablet's edge
+    private var reports = 0                       // sent since the pointer went over; the log compares with what the radio sent
     private var enabled = true, note: Text?, permissions = "", sawKey = false
     private var now: Double { ProcessInfo.processInfo.systemUptime }
 
     func applicationDidFinishLaunching(_: Notification) {
         log("--- started")
-        defaults.register(defaults: ["device": "", "width": 1920.0, "height": 1200.0, "speed": 2.25, "pointsPerNotch": 40.0, "pushToEnter": 40.0, "pushToExit": 60.0, "language": "en"])
+        defaults.register(defaults: ["device": "", "width": 1920.0, "height": 1200.0, "speed": 2.25, "pointsPerNotch": 40.0, "pushToEnter": 1.0, "pushToExit": 8.0, "language": "en"])
         Language.current = .from(defaults.string(forKey: "language"))
         loadConfig(); arrange()
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -73,7 +74,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
     }
     func applicationShouldHandleReopen(_: NSApplication, hasVisibleWindows _: Bool) -> Bool { if setup.needed { showSetup() } else { showArrangement() }; return false }
 
-    func applicationWillTerminate(_: Notification) { leave("quit"); pump(); setFindable(false); link.stop(); log("stopped") }
+    func applicationWillTerminate(_: Notification) { leave("quit"); finish(); setFindable(false); link.stop(); log("stopped") }
 
     private func startBluetooth() { if bluetooth == nil { bluetooth = CBCentralManager(delegate: self, queue: nil, options: [CBCentralManagerOptionShowPowerAlertKey: false]) } }
 
@@ -131,7 +132,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
 
     private func pickDevice(_ name: String) {
         guard name != defaults.string(forKey: "device") else { return }
-        leave("another tablet"); pump(); defaults.set(name, forKey: "device"); link.useDevice(name); updateWindow(); updateGuide()
+        leave("another tablet"); finish(); defaults.set(name, forKey: "device"); link.useDevice(name); updateWindow(); updateGuide()
     }
 
     private func setFindable(_ on: Bool) { guard on != findable else { return }; findable = on; BTLink.setFindable(on); log(on ? "this Mac can be found, for pairing" : "this Mac can no longer be found") }
@@ -217,7 +218,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
         for c in engine.takeChanges() {
             changed = true
             switch c {
-            case let .entered(edge): log(String(format: "to tablet: %@ edge at (%.0f, %.0f), aiming for (%.0f, %.0f)", "\(edge)", at.x, at.y, engine.pad.x, engine.pad.y)); cursor.park(at: Layout.outOfSight(from: edge, screens.map(\.frame)))
+            case let .entered(edge): log(String(format: "to tablet: %@ edge at (%.0f, %.0f), aiming for (%.0f, %.0f)", "\(edge)", at.x, at.y, engine.pad.x, engine.pad.y)); cursor.park()
             case let .left(x, y, why): log("to Mac: \(why)"); cursor.restore(to: CGPoint(x: x, y: y))
             }
         }
@@ -231,9 +232,16 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
     }
 
     private func pump() {
-        if link.ready { engine.pump(at: now) { r in link.sendReport(r.id, bytes: r.bytes, length: UInt(r.bytes.count)) } }
+        if link.ready { engine.pump(at: now) { r in let ok = link.sendReport(r.id, bytes: r.bytes, length: UInt(r.bytes.count)); if ok { reports += 1 }; return ok } }
         if let p = engine.takePlaced() { log(String(format: "placed: sent (%d, %d), %.0f ms after the corner", p.x, p.y, p.rest * 1000)) }
+        if engine.idle, reports > 0 { log("the tablet's pointer is in its corner, \(reports) reports in all"); reports = 0 }
         if engine.idle || (!engine.remote && !link.ready) { sender?.cancel(); sender = nil; if let a = activity { ProcessInfo.processInfo.endActivity(a); activity = nil } }
+    }
+
+    /// Before the link closes: send what is left, which takes one report every few milliseconds.
+    private func finish() {
+        let end = now + 0.1
+        while link.ready, !engine.idle, now < end { pump(); RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.007)) }
     }
 
     // MARK: - Event tap
@@ -262,8 +270,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
     private func decode(_ type: CGEventType, _ e: CGEvent) -> Input? {
         switch type {
         case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
-            let (dx, dy) = cursor.movement(e)
-            return .motion(dx: dx, dy: dy, x: e.location.x, y: e.location.y, dragging: type != .mouseMoved)
+            return .motion(dx: e.getDoubleValueField(.mouseEventDeltaX), dy: e.getDoubleValueField(.mouseEventDeltaY), x: e.location.x, y: e.location.y, dragging: type != .mouseMoved)
         case .leftMouseDown: return .button(0, down: true)
         case .leftMouseUp: return .button(0, down: false)
         case .rightMouseDown: return .button(1, down: true)

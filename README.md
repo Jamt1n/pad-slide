@@ -65,8 +65,8 @@ The full guides are [mac/Install.txt](mac/Install.txt) and [win/Guide.txt](win/G
 
 | To do this | Do this |
 |---|---|
-| Go to the tablet | Push the pointer firmly against the orange line |
-| Come back | Push the other way, past the edge of the tablet |
+| Go to the tablet | Move the pointer past the orange line |
+| Come back | Move it back past the edge of the tablet |
 | Come back when the pointer is stuck | Press the left Ctrl key three times |
 | Move the tablet to another side | Click the PadSlide icon, then **Arrange…** |
 | Make the pointer slower or faster | Click the PadSlide icon, then **Pointer speed** |
@@ -76,7 +76,7 @@ The icon is in the menu bar on a Mac and in the tray on Windows, where you right
 
 ## Troubleshooting
 
-**The pointer does not cross.** Read the status in the **Arrange** window first. If the tablet is connected, push at a place where the line is orange. On a Mac, also check that PadSlide is on in **System Settings > Privacy & Security > Accessibility**. You cannot cross while a password field is active.
+**The pointer does not cross.** Read the status in the **Arrange** window first. If the tablet is connected, cross at a place where the line is orange. On a Mac, also check that PadSlide is on in **System Settings > Privacy & Security > Accessibility**. You cannot cross while a password field is active.
 
 **The pointer lands in the wrong place, or returns too early.** The resolution in the **Arrange** window must match the way you hold the tablet. After you turn the tablet, click **Rotate**.
 
@@ -106,9 +106,9 @@ The icon is in the menu bar on a Mac and in the tray on Windows, where you right
 
 ## How it works
 
-PadSlide watches the mouse. When you push past an orange edge, it keeps mouse and keyboard events from the computer and sends them to the tablet as standard Bluetooth input reports.
+PadSlide watches the mouse. When you move past an orange edge, it keeps mouse and keyboard events from the computer and sends them to the tablet as standard Bluetooth input reports.
 
-A Bluetooth mouse can only say "move by this much", and the tablet never reports where its pointer is. PadSlide therefore leaves the pointer in the bottom right corner of the tablet, where you do not see it. When you cross, a single movement takes it from that corner to the right place. After that, PadSlide adds up every movement to know when you push back past the edge. On the first crossing after a connection, the pointer goes to the corner first, which takes a moment.
+A Bluetooth mouse can only say "move by this much", and the tablet never reports where its pointer is. PadSlide therefore leaves the pointer in the bottom right corner of the tablet, where you do not see it. When you cross, a single movement takes it from that corner to the right place. After that, PadSlide adds up every movement to know when you move back past the edge. On the first crossing after a connection, the pointer goes to the corner first, which takes a moment.
 
 The crossing logic exists twice, in Swift and in Rust. The Windows build replays sessions recorded from the Mac version and fails if any step differs.
 

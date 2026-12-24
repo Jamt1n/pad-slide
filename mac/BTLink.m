@@ -1,6 +1,7 @@
 #import "BTLink.h"
 #import <IOBluetooth/IOBluetooth.h>
 #import <sys/socket.h>
+#import <poll.h>
 #import <dlfcn.h>
 
 static const uint16_t kControl = 0x11, kInterrupt = 0x13;
@@ -14,7 +15,6 @@ static const NSTimeInterval kPhoneFirst = 1.5, kStale = 10;
 - (id)channelWithPSM:(uint16_t)psm;
 - (void)setConnectL2CAPCallback:(id)block;
 - (void)setDisconnectL2CAPCallback:(id)block;
-- (int)socketFD;
 @end
 
 static const uint8_t kReportMap[] = {
@@ -79,8 +79,10 @@ static NSData *controlReply(uint8_t first) {
 @property (nonatomic) id raw;
 @property (nonatomic) NSInputStream *input;
 @property (nonatomic) NSOutputStream *output;
+@property (nonatomic) int fd;
 @end
 @implementation Channel
+- (instancetype)init { if ((self = [super init])) _fd = -1; return self; }
 @end
 
 @interface BTLink () <NSStreamDelegate, IOBluetoothL2CAPChannelDelegate>
@@ -245,9 +247,14 @@ static NSData *controlReply(uint8_t first) {
   for (NSStream *s in [NSArray arrayWithObjects:c.output, c.input, nil]) {
     s.delegate = self; [s scheduleInRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes]; [s open];
   }
-  int type = -1; socklen_t n = sizeof type;
-  if ([raw respondsToSelector:@selector(socketFD)]) getsockopt([raw socketFD], SOL_SOCKET, SO_TYPE, &type, &n);
-  [self say:@"channel %#x open (socket type %d)", psm, type];
+  // The channel is a byte stream: two reports waiting in it leave as one packet, and the tablet reads only the first.
+  // With this mark the socket counts as writable only while it is empty, so there is never more than one.
+  NSData *handle = [c.output propertyForKey:(__bridge id)kCFStreamPropertySocketNativeHandle];
+  int fd = -1, size = 0; socklen_t n = sizeof size;
+  if (handle.length == sizeof fd) [handle getBytes:&fd length:sizeof fd];
+  BOOL marked = !getsockopt(fd, SOL_SOCKET, SO_SNDBUF, &size, &n) && !setsockopt(fd, SOL_SOCKET, SO_SNDLOWAT, &size, sizeof size);
+  c.fd = fd;
+  [self say:@"channel %#x open%@", psm, marked ? @"" : @", but reports may run together"];
   if (psm == kControl) {
     _control = c;
     if (_opening && !_interrupt) [_peer openL2CAPChannel:kInterrupt];
@@ -288,6 +295,8 @@ static NSData *controlReply(uint8_t first) {
 #pragma mark - Data
 
 - (BOOL)write:(NSData *)frame to:(Channel *)c {
+  struct pollfd p = { c.fd, POLLOUT, 0 };
+  if (c.fd >= 0 && poll(&p, 1, 0) != 1) return NO;                 // the last one is still waiting
   if (c.output) return c.output.hasSpaceAvailable && [c.output write:frame.bytes maxLength:frame.length] == (NSInteger)frame.length;
   return [c.raw isKindOfClass:IOBluetoothL2CAPChannel.class] && [c.raw writeAsync:(void *)frame.bytes length:(UInt16)frame.length refcon:NULL] == kIOReturnSuccess;
 }

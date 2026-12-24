@@ -16,7 +16,7 @@ First use
    line is orange.
 
 Daily use
-- To go to the tablet, push the pointer firmly against the orange line. To come back, push the other way.
+- To go to the tablet, move the pointer past the orange line. To come back, move it the other way.
 - If the pointer is stuck, press the left Ctrl key three times. You are back on the PC.
 - When you close the window, PadSlide stays in the tray. Right-click its icon for the arrangement, the pointer
   speed, the language, Start with Windows, and Quit.

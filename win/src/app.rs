@@ -111,7 +111,7 @@ fn arrange() {
     let mut e = lock(&ENGINE);
     // The engine works in Windows pixels; the feel should not depend on the display scaling.
     e.config.speed = s.speed / k; e.config.width = s.width; e.config.height = s.height;
-    e.config.push_to_enter = 40.0 * k; e.config.push_to_exit = 60.0 * k; e.config.settle = 0.2;
+    e.config.push_to_enter = k; e.config.push_to_exit = 8.0 * k; e.config.settle = 0.2;
     e.arrange(tile, &displays);
     log(&format!("arranged: {displays:?} scale {k}, tablet {tile:?}, doors {:?}", e.contacts().iter().map(|c| (c.edge, c.lo as i32, c.hi as i32)).collect::<Vec<_>>()));
 }

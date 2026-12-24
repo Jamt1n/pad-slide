@@ -5,8 +5,8 @@ import Foundation
 struct Config {
     var speed = 2.25            // tablet pixels per Mac point (the tablet draws 1 dp as 2.25 px)
     var width = 3504.0, height = 2190.0
-    var pushToEnter = 40.0      // points pushed past the Mac's edge
-    var pushToExit = 60.0       // points pushed past the tablet's edge (its position is an estimate)
+    var pushToEnter = 1.0       // points pushed past the Mac's edge: like Universal Control, it does not hold the pointer back
+    var pushToExit = 8.0        // points pushed past the tablet's edge (its position is an estimate)
     var pointsPerNotch = 40.0   // trackpad points per wheel notch
 }
 
@@ -44,17 +44,6 @@ enum Input {
 
 enum Change: Equatable { case entered(Edge); case left(x: Double, y: Double, why: String) }
 
-/// macOS reports the distance the cursor was put elsewhere as if the mouse had moved it: one of the next movements carries it.
-struct Jump {
-    var x = 0.0, y = 0.0
-    /// The movement without the jump. Until the jump shows up, movements pass unchanged.
-    mutating func removed(_ dx: Double, _ dy: Double) -> (dx: Double, dy: Double) {
-        guard hypot(dx - x, dy - y) < hypot(x, y) / 2 else { return (dx, dy) }
-        defer { self = Jump() }
-        return (dx - x, dy - y)
-    }
-}
-
 struct Report: Equatable {
     var id: UInt8, bytes: [UInt8]
     static func mouse(_ buttons: UInt8, _ dx: Int, _ dy: Int, wheel: Int = 0, pan: Int = 0) -> Report {
@@ -83,7 +72,7 @@ struct Engine {
     private var door: Contact?                    // where the pointer went over
     private(set) var pad = CGPoint.zero           // estimated pointer position on the tablet
     private var rest = (x: 0.0, y: 0.0), notch = (v: 0.0, h: 0.0)
-    private var sentButtons: UInt8 = 0
+    private var sentButtons: UInt8 = 0, sentKeys = false   // what the tablet still sees pressed
     private var ctrlTaps: [Double] = [], ctrlAlone = false
     private var lastTime = 0.0, lastMove = 0.0
     static let settle = 0.16                      // the tablet forgets how fast the last report was after about 0.1 s
@@ -94,7 +83,7 @@ struct Engine {
     /// The tablet's place on the desktop. Takes effect at the next crossing.
     mutating func arrange(tile: CGRect, displays: [CGRect]) { self.tile = tile; contacts = Layout.contacts(tile, displays); push = 0 }
     /// The link is gone, and with it what was pressed and where the pointer is.
-    mutating func unlink() { leave("link lost", at: lastTime); ops = []; parked = nil }
+    mutating func unlink() { leave("link lost", at: lastTime); ops = []; parked = nil; sentButtons = 0; sentKeys = false }
     /// The tablet's pointer may have moved by itself, as it does when the tablet is turned.
     mutating func unpark() { parked = nil }
     mutating func takePlaced() -> (x: Int, y: Int, rest: Double)? { defer { placed = nil }; return placed }
@@ -134,7 +123,8 @@ struct Engine {
         remote = false; push = 0
         swallowKeys.formUnion(padKeys); swallowButtons.formUnion(padButtons)
         padKeys = []; padButtons = []
-        ops = [.report(keyboard()), .buttons(0), .park]               // nothing stays pressed on the tablet, and its pointer is out of sight
+        // Nothing stays pressed on the tablet, and its pointer goes out of sight: mostly that is a single report, so it happens at once.
+        ops = (sentKeys ? [.report(keyboard())] : []) + (sentButtons != 0 ? [.buttons(0)] : []) + [.park]
         let along = min(max(desktop(door.edge), door.lo), door.hi - 1), line = door.edge.position(in: door.display)
         let inside = door.edge == .right || door.edge == .bottom ? line - 3 : line + 2
         changes.append(door.edge.vertical ? .left(x: inside, y: along, why: why) : .left(x: along, y: inside, why: why))
@@ -150,7 +140,7 @@ struct Engine {
         var moved = false
         while let op = ops.first {
             switch op {
-            case let .report(r): guard send(r) else { return }
+            case let .report(r): guard send(r) else { return }; sentKeys = r.bytes.contains { $0 != 0 }
             case let .buttons(m): guard send(.mouse(m, 0, 0)) else { return }; sentButtons = m
             case .park: guard send(Self.corner) else { return }; parked = now
             case let .place(x, y):
@@ -178,7 +168,7 @@ struct Engine {
         if now - lastPush > 0.3 || c.edge != pushEdge { push = 0 }
         push += c.edge.outward(dx, dy); lastPush = now; pushEdge = c.edge
         guard push >= config.pushToEnter else { return false }
-        remote = true; push = 0; door = c; rest = (0, 0); notch = (0, 0); ctrlTaps = []; sentButtons = 0
+        remote = true; push = 0; door = c; rest = (0, 0); notch = (0, 0); ctrlTaps = []
         let (w, h) = (config.width, config.height)
         switch c.edge {
         case .right: pad = CGPoint(x: 0, y: (y - tile.minY) / tile.height * h)

@@ -18,7 +18,7 @@ First use
    pointer can cross where the line is orange.
 
 Daily use
-- To go to the tablet, push the pointer firmly against the orange line. To come back, push the other way.
+- To go to the tablet, move the pointer past the orange line. To come back, move it the other way.
 - The left Command key acts as Ctrl on the tablet, so Command+C and Command+V still copy and paste.
 - If the pointer is stuck, press the left Ctrl key three times. You are back on the Mac.
 - The menu bar icon has the Set Up window, the arrangement, the pointer speed, the language, and Open at Login.

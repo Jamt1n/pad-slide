@@ -16,7 +16,7 @@ pub struct Config {
 }
 
 impl Default for Config {
-    fn default() -> Self { Config { speed: 2.25, width: 3504.0, height: 2190.0, push_to_enter: 40.0, push_to_exit: 60.0, units_per_notch: 40.0, settle: 0.16, command_is_ctrl: true } }
+    fn default() -> Self { Config { speed: 2.25, width: 3504.0, height: 2190.0, push_to_enter: 1.0, push_to_exit: 8.0, units_per_notch: 40.0, settle: 0.16, command_is_ctrl: true } }
 }
 
 /// Android's pointer acceleration, cancelled on this side. 2.04 px per count when slow (measured on the tablet).
@@ -72,7 +72,7 @@ pub struct Engine {
     door: Option<Contact>, // where the pointer went over
     pad: (f64, f64),       // estimated pointer position on the tablet
     rest: (f64, f64), notch: (f64, f64),
-    sent_buttons: u8,
+    sent_buttons: u8, sent_keys: bool, // what the tablet still sees pressed
     ctrl_taps: Vec<f64>, ctrl_alone: bool,
     last_move: f64,
 }
@@ -87,7 +87,7 @@ impl Engine {
     pub fn arrange(&mut self, tile: Rect, displays: &[Rect]) { self.tile = tile; self.contacts = layout::contacts(&tile, displays); self.push = 0.0 }
     pub fn set_available(&mut self, on: bool) { self.available = on; if !on { self.leave(Why::LinkLost) } }
     /// The link is gone, and with it what was pressed and where the pointer is.
-    pub fn unlink(&mut self) { self.leave(Why::LinkLost); self.ops.clear(); self.parked = None }
+    pub fn unlink(&mut self) { self.leave(Why::LinkLost); self.ops.clear(); self.parked = None; self.sent_buttons = 0; self.sent_keys = false }
     /// The tablet's pointer may have moved by itself, as it does when the tablet is turned.
     pub fn unpark(&mut self) { self.parked = None }
 
@@ -123,7 +123,11 @@ impl Engine {
         let (true, Some(door)) = (self.remote, self.door) else { return };
         self.remote = false; self.push = 0.0;
         self.swallow_keys.extend(self.pad_keys.drain(..)); self.swallow_buttons.append(&mut self.pad_buttons);
-        self.ops = VecDeque::from([Op::Report(self.keyboard()), Op::Buttons(0), Op::Park]); // nothing stays pressed on the tablet, and its pointer is out of sight
+        // Nothing stays pressed on the tablet, and its pointer goes out of sight: mostly that is a single report, so it happens at once.
+        self.ops.clear();
+        if self.sent_keys { let up = self.keyboard(); self.ops.push_back(Op::Report(up)) }
+        if self.sent_buttons != 0 { self.ops.push_back(Op::Buttons(0)) }
+        self.ops.push_back(Op::Park);
         let along = self.desktop(door.edge).max(door.lo).min(door.hi - 1.0);
         let line = door.edge.position(&door.display);
         let inside = if matches!(door.edge, Edge::Right | Edge::Bottom) { line - 3.0 } else { line + 2.0 };
@@ -141,7 +145,7 @@ impl Engine {
         let mut moved = false;
         while let Some(op) = self.ops.front() {
             match op {
-                Op::Report(r) => if !send(r.clone()) { return },
+                Op::Report(r) => { if !send(r.clone()) { return } self.sent_keys = r.bytes.iter().any(|b| *b != 0) }
                 Op::Buttons(m) => { let m = *m; if !send(mouse(m, 0, 0, 0, 0)) { return } self.sent_buttons = m }
                 // The bottom right corner: the arrow hangs down and to the right of its tip, so nothing of it is on the screen there.
                 Op::Park => { if !send(mouse(0, 32000, 32000, 0, 0)) { return } self.parked = Some(now) }
@@ -176,7 +180,7 @@ impl Engine {
         self.push += c.edge.outward(dx, dy); self.last_push = now; self.push_edge = Some(c.edge);
         if self.push < self.config.push_to_enter { return false }
         self.remote = true; self.push = 0.0; self.door = Some(c);
-        self.rest = (0.0, 0.0); self.notch = (0.0, 0.0); self.ctrl_taps.clear(); self.sent_buttons = 0;
+        self.rest = (0.0, 0.0); self.notch = (0.0, 0.0); self.ctrl_taps.clear();
         let (w, h, t) = (self.config.width, self.config.height, self.tile);
         let (fx, fy) = ((x - t.x) / t.w * w, (y - t.y) / t.h * h);
         self.pad = match c.edge { Edge::Right => (0.0, fy), Edge::Left => (w - 8.0, fy), Edge::Bottom => (fx, 0.0), Edge::Top => (fx, h - 8.0) };

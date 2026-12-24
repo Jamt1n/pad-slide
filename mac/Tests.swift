@@ -75,8 +75,8 @@ func writeTrace(_ path: String) {
     for p in stride(from: 50.0, through: 30000, by: 250) { let v = Acceleration.counts(pixelsPerSecond: p); check(abs(Acceleration.pixels(countsPerSecond: v) - p) < 0.01 * p, "inverse at \(p) px/s") }
     check(abs(Acceleration.pixels(countsPerSecond: 333) / 333 - 2.0416) < 0.001, "slow gain")
 
-    // Crossing needs a deliberate push at the outer edge.
-    var r = Rig(); check(!r.move(30, 0), "a small push stays"); check(!r.e.remote, "not yet"); r.wait(0.5); r.move(30, 0); check(!r.e.remote, "separate small pushes do not add up")
+    // The edge does not hold the pointer back: it crosses with the first movement outward, and with no other.
+    var r = Rig(); check(!r.move(0, 30) && !r.move(-30, 0) && !r.e.remote, "along the edge or away from it stays"); check(r.move(2, 9) && r.e.remote, "outward crosses at once")
     r = Rig(); for _ in 0..<9 { r.move(50, 0, x: 1200) }; check(!r.e.remote, "mid-screen motion never crosses")
     r = Rig(); r.button(0, true); r.enter(drag: true); check(!r.e.remote, "a drag never crosses"); r.enter(); check(r.e.remote, "a missed release does not block crossing for good")
     r = Rig(); r.e.available = false; r.enter(); check(!r.e.remote, "no crossing while the tablet is away")
@@ -92,10 +92,10 @@ func writeTrace(_ path: String) {
         r = Rig(edge)
         for visit in 1...2 {
             let i = r.sent.count
-            r.enter(0.25, times: 4); check(r.e.remote && r.e.takeChanges() == [.entered(edge)], "\(edge): entered")
+            r.enter(0.25, times: 1); check(r.e.remote && r.e.takeChanges() == [.entered(edge)], "\(edge): entered")
             let new = r.sent[i...].map { $0 }, want = Report.mouse(0, place.0, place.1)
             check(new == (visit == 1 ? [Engine.corner, want] : [want]), "\(edge), visit \(visit): got \(new) want \(want)")
-            for _ in 0..<5 { r.move(back.0, back.1) }; check(r.e.remote, "\(edge): a small push back stays"); for _ in 0..<3 { r.move(back.0, back.1) }; check(!r.e.remote, "\(edge): pushed back")
+            r.move(back.0 / 5, back.1 / 5); check(r.e.remote, "\(edge): a trembling hand does not leave"); for _ in 0..<2 { r.move(back.0, back.1) }; check(!r.e.remote, "\(edge): moved back")
             check(r.sent.last == Engine.corner, "\(edge): its pointer is put out of sight")
             if case let .left(x, y, _)? = r.e.takeChanges().last { check(hypot(x - home.x, y - home.y) < 2, "\(edge): back at \(x),\(y), want \(home)") } else { check(false, "left event") }
             r.wait(0.5)
@@ -107,9 +107,12 @@ func writeTrace(_ path: String) {
     away(&r); r.wait(1); var n = r.sent.count; push(&r); check(r.sent.count == n + 1 && r.sent[n].bytes[1...2] == [0, 0x83], "later visits: placed within the same 10 ms")
     away(&r); n = r.sent.count; push(&r); r.move(4, 0); check(r.sent.count == n, "straight back in: waits, or the tablet would throw the pointer across the screen"); r.wait(0.2); check(r.sent.count == n + 2, "then the placement and the movement")
     for (what, lose) in [("a lost link", { (e: inout Engine) in e.available = false; e.unlink(); e.available = true }), ("a turned tablet", { (e: inout Engine) in e.unpark() })] {
-        r = Rig(); r.enter(); away(&r); r.wait(1); lose(&r.e); r.wait(0.1); n = r.sent.count; check(r.e.idle, "\(what): nothing is sent while away"); r.enter(times: 4); check(r.sent[n] == Engine.corner && r.sent.count == n + 2, "\(what): the corner comes first again")
+        r = Rig(); r.enter(); away(&r); r.wait(1); lose(&r.e); r.wait(0.1); n = r.sent.count; check(r.e.idle, "\(what): nothing is sent while away"); r.enter(times: 1); check(r.sent[n] == Engine.corner && r.sent.count == n + 2, "\(what): the corner comes first again")
     }
     r = Rig(); r.enter(); r.key(0x04, true); r.radio = false; away(&r); push(&r); r.radio = true; r.wait(0.3); check(r.lastKeys == [0, 0, 0, 0, 0, 0, 0, 0], "a release that was still waiting is not dropped by crossing again")
+    // The link takes one report at a time, and the tablet loses what is sent on top of another: leaving is a single report unless something is held.
+    r = Rig(); r.enter(); r.key(0x04, true); r.key(0x04, false); r.button(0, true); r.button(0, false); n = r.sent.count; away(&r); check(r.sent[n...] == [Engine.corner], "leaving sends the corner and nothing else")
+    r = Rig(); r.enter(); r.key(0x04, true); r.button(0, true); n = r.sent.count; away(&r); check(r.sent.count == n + 3 && r.lastKeys == [0, 0, 0, 0, 0, 0, 0, 0] && r.lastButtons == 0 && r.sent.last == Engine.corner, "what is held is released first")
     r = Rig(); r.enter(); r.key(0x04, true); r.e.unlink(); check(!r.e.remote && r.e.idle, "a lost link leaves nothing to send later")
     r = Rig(); r.key(0x04, true); r.enter(); check(r.key(0x04, true) && r.lastKeys?[2] == 4, "a missed release does not leak the next press to the Mac"); check(r.key(0x04, false) && r.lastKeys?[2] == 0, "and its release goes to the tablet too")
 
@@ -122,12 +125,6 @@ func writeTrace(_ path: String) {
     r.enter(0.1); r.move(500, 0); for _ in 0..<12 { r.move(0, -20) }; check(!r.e.remote, "in through one, out through the other"); if case let .left(x, y, _)? = r.e.takeChanges().last { check(x > 3000 && y == 1077, "onto the second display: \(x),\(y)") }
 
     // Arranging: whatever is dropped where, the tablet touches a display, overlaps none, and stays put when snapped again.
-    let left = CGRect(x: -1920, y: 100, width: 1920, height: 1080), spot = Layout.outOfSight(from: .left, [left, Rig.main])!
-    check(Rig.main.contains(spot) && Rig.main.maxX - spot.x < 0.1, "the cursor waits at the right end of the desktop: \(spot)"); check(Layout.outOfSight(from: .top, []) == nil, "no display, no place")
-    check(Layout.outOfSight(from: .right, [Rig.main]) == nil && Layout.outOfSight(from: .bottom, [Rig.main]) == nil, "at a right or bottom edge it is out of sight already")
-    var jump = Jump(x: 2558, y: -300); let seen = [(-3.0, 1.0), (-90, 40), (2556, -298), (-3, 1), (2000, -300)].map { jump.removed($0.0, $0.1) }
-    check(seen.map(\.dx) == [-3, -90, -2, -3, 2000] && seen.map(\.dy) == [1, 40, 2, 1, -300], "putting the cursor elsewhere is not a movement, and is taken out once: \(seen)")
-    jump = Jump(); check(jump.removed(0, 0) == (0, 0) && jump.removed(5, -4) == (5, -4), "without a jump movements stay as they are")
     let below = Layout.contacts(Rig.beside(.bottom), [Rig.main])[0]   // 502-2059 along the bottom
     check(below.touches(700, 1439.98) && !below.touches(400, 1439.98) && !below.touches(700, 1400), "touches only at its own stretch of the edge")
     let near = Layout.snap(CGRect(x: 2500, y: 245, width: 1557, height: 973), [Rig.main]); check(near == Rig.beside(.right), "dropped near the middle of the right side: \(near)")
