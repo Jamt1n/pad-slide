@@ -70,6 +70,7 @@ struct Engine {
     var available = false { didSet { if !available && remote { leave("not available", at: lastTime) } } }
     private(set) var remote = false
     private(set) var changes: [Change] = []
+    private(set) var placed: (x: Int, y: Int, rest: Double)?   // the last placement: counts sent, and seconds since the pointer was put in its corner
 
     // Who saw the press: a key released later goes to the same side.
     private var macKeys = Set<UInt8>(), padKeys: [UInt8] = []
@@ -96,6 +97,7 @@ struct Engine {
     mutating func unlink() { leave("link lost", at: lastTime); ops = []; parked = nil }
     /// The tablet's pointer may have moved by itself, as it does when the tablet is turned.
     mutating func unpark() { parked = nil }
+    mutating func takePlaced() -> (x: Int, y: Int, rest: Double)? { defer { placed = nil }; return placed }
     mutating func takeChanges() -> [Change] { defer { changes = [] }; return changes }
 
     /// Returns true when the Mac must not see the event.
@@ -155,7 +157,7 @@ struct Engine {
                 // After a rest the tablet moves its pointer by exactly the slow gain, however far that is.
                 guard let parked, now - parked >= Self.settle else { return }
                 guard send(.mouse(sentButtons, x, y)) else { return }
-                self.parked = nil; lastMove = now; moved = true
+                placed = (x, y, now - parked); self.parked = nil; lastMove = now; moved = true
             case let .wheel(v, h): guard send(.mouse(sentButtons, 0, 0, wheel: v, pan: h)) else { return }
             case let .move(x, y):
                 if moved { return }

@@ -213,10 +213,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
     /// Apply crossings the engine decided on, and run the sender while there is something to send.
     private func settle() {
         var changed = false
+        let at = CGEvent(source: nil)?.location ?? .zero
         for c in engine.takeChanges() {
             changed = true
             switch c {
-            case let .entered(edge): log("to tablet"); cursor.park(at: Layout.outOfSight(from: edge, screens.map(\.frame)))
+            case let .entered(edge): log(String(format: "to tablet: %@ edge at (%.0f, %.0f), aiming for (%.0f, %.0f)", "\(edge)", at.x, at.y, engine.pad.x, engine.pad.y)); cursor.park(at: Layout.outOfSight(from: edge, screens.map(\.frame)))
             case let .left(x, y, why): log("to Mac: \(why)"); cursor.restore(to: CGPoint(x: x, y: y))
             }
         }
@@ -231,6 +232,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
 
     private func pump() {
         if link.ready { engine.pump(at: now) { r in link.sendReport(r.id, bytes: r.bytes, length: UInt(r.bytes.count)) } }
+        if let p = engine.takePlaced() { log(String(format: "placed: sent (%d, %d), %.0f ms after the corner", p.x, p.y, p.rest * 1000)) }
         if engine.idle || (!engine.remote && !link.ready) { sender?.cancel(); sender = nil; if let a = activity { ProcessInfo.processInfo.endActivity(a); activity = nil } }
     }
 
