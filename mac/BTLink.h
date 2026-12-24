@@ -1,6 +1,7 @@
 // Makes this Mac act as a Bluetooth keyboard + mouse for ONE named device.
 // The classic-Bluetooth connection sequence follows oneCursor (MIT, github.com/mahendra-shah/oneCursor).
 #import <Foundation/Foundation.h>
+#import <notify.h>
 NS_ASSUME_NONNULL_BEGIN
 @interface BTLink : NSObject
 @property (nonatomic, readonly) BOOL ready;

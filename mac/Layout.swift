@@ -15,7 +15,14 @@ enum Edge: Int, CaseIterable {
 }
 
 /// A stretch where the tablet touches a display.
-struct Contact: Equatable { var display: CGRect, edge: Edge, lo: Double, hi: Double }
+struct Contact: Equatable {
+    var display: CGRect, edge: Edge, lo: Double, hi: Double
+    /// The pointer is against the edge here.
+    func touches(_ x: Double, _ y: Double) -> Bool {
+        let (across, along) = edge.vertical ? (x, y) : (y, x)
+        return abs(across - edge.position(in: display)) <= 1.5 && along >= lo && along < hi
+    }
+}
 
 enum Layout {
     static let pixelsPerPoint = 2.25              // drawn size of the tablet: how far the mouse travels to cross it at medium speed
@@ -30,6 +37,9 @@ enum Layout {
             return hi - lo >= 1 ? Contact(display: d, edge: e, lo: lo, hi: hi) : nil
         } }
     }
+
+    /// Where a pointer can hardly be seen: its arrow hangs to the right of its tip, so only a thin line of it is left on the screen.
+    static func outOfSight(_ displays: [CGRect]) -> CGPoint? { displays.max { $0.maxX < $1.maxX }.map { CGPoint(x: $0.maxX - 0.02, y: $0.midY) } }
 
     /// The nearest place where the tile touches a display and overlaps none; lines up with corners and centres when close.
     static func snap(_ t: CGRect, _ displays: [CGRect]) -> CGRect {

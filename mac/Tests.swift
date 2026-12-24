@@ -122,6 +122,10 @@ func writeTrace(_ path: String) {
     r.enter(0.1); r.move(500, 0); for _ in 0..<12 { r.move(0, -20) }; check(!r.e.remote, "in through one, out through the other"); if case let .left(x, y, _)? = r.e.takeChanges().last { check(x > 3000 && y == 1077, "onto the second display: \(x),\(y)") }
 
     // Arranging: whatever is dropped where, the tablet touches a display, overlaps none, and stays put when snapped again.
+    let left = CGRect(x: -1920, y: 100, width: 1920, height: 1080), spot = Layout.outOfSight([left, Rig.main])!
+    check(Rig.main.contains(spot) && Rig.main.maxX - spot.x < 0.1, "the cursor waits at the right end of the desktop: \(spot)"); check(Layout.outOfSight([]) == nil, "no display, no place")
+    let below = Layout.contacts(Rig.beside(.bottom), [Rig.main])[0]   // 502-2059 along the bottom
+    check(below.touches(700, 1439.98) && !below.touches(400, 1439.98) && !below.touches(700, 1400), "touches only at its own stretch of the edge")
     let near = Layout.snap(CGRect(x: 2500, y: 245, width: 1557, height: 973), [Rig.main]); check(near == Rig.beside(.right), "dropped near the middle of the right side: \(near)")
     check(Layout.snap(CGRect(x: 2600, y: 20, width: 1557, height: 973), [Rig.main]).minY == 0, "lines up with the top corner"); check(Layout.snap(CGRect(x: 600, y: 1300, width: 1557, height: 973), [Rig.main]).minY == 1440, "below")
     for _ in 0..<20000 {

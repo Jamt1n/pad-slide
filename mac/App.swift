@@ -14,14 +14,18 @@ func log(_ s: String) {                           // connection and crossing eve
 /// Hides and freezes the Mac's cursor while the tablet is being controlled.
 final class Cursor {
     private var parked = false
-    private lazy var canHide: Bool = {            // private WindowServer property; without it the cursor just stays visible
+    private lazy var canHide: Bool = {            // private WindowServer property
         guard let conn = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_CGSDefaultConnection"), let set = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGSSetConnectionProperty") else { return false }
         typealias Conn = @convention(c) () -> Int32
         typealias SetProperty = @convention(c) (Int32, Int32, CFString, CFTypeRef) -> Int32
         let id = unsafeBitCast(conn, to: Conn.self)()
         return unsafeBitCast(set, to: SetProperty.self)(id, id, "SetsCursorInBackground" as CFString, kCFBooleanTrue) == 0
     }()
-    func park() { guard !parked else { return }; parked = true; CGAssociateMouseAndMouseCursorPosition(0); if canHide { CGDisplayHideCursor(CGMainDisplayID()) } }
+    /// macOS does not always let an app in the background hide the cursor, so it also goes to the right end of the desktop.
+    func park(at p: CGPoint?) {
+        guard !parked else { return }; parked = true
+        CGAssociateMouseAndMouseCursorPosition(0); if let p { CGWarpMouseCursorPosition(p) }; if canHide { CGDisplayHideCursor(CGMainDisplayID()) }
+    }
     func restore(to p: CGPoint) {
         guard parked else { return }; parked = false
         CGWarpMouseCursorPosition(p); CGAssociateMouseAndMouseCursorPosition(1); if canHide { CGDisplayShowCursor(CGMainDisplayID()) }
@@ -36,6 +40,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
     private var item: NSStatusItem!, signals: [DispatchSourceSignal] = []
     private var screens: [Screen] = [], window: ArrangeWindow?, guide: SetupWindow?
     private var greeted = false, askedAccessibility = false, findable = false, macName = ""
+    private var elsewhere = false, sharedEdge = false   // Universal Control has the pointer on another Mac or iPad; it took it at the tablet's edge
     private var enabled = true, note: Text?, permissions = "", sawKey = false
     private var now: Double { ProcessInfo.processInfo.systemUptime }
 
@@ -54,6 +59,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in self?.leave("displays asleep") }
         DistributedNotificationCenter.default().addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in self?.leave("screen locked") }
         for s in [SIGTERM, SIGINT] { signal(s, SIG_IGN); let src = DispatchSource.makeSignalSource(signal: s, queue: .main); src.setEventHandler { NSApp.terminate(nil) }; src.resume(); signals.append(src) }
+        var token: Int32 = 0
+        notify_register_dispatch("user.uid.\(getuid()).com.apple.universalcontrol.inputstate", &token, .main) { [weak self] t in self?.universalControl(t) }
+        universalControl(token)
         Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.watch() }
         refresh(); greet()
     }
@@ -147,14 +155,14 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
     private func showArrangement() {
         if window == nil {
             let w = ArrangeWindow(); window = w
-            w.view.moved = { [weak self] r in guard let self else { return }; self.defaults.set(r.minX, forKey: "tileX"); self.defaults.set(r.minY, forKey: "tileY"); self.arrange(); log("arranged: \(self.engine.contacts.map { "\($0.edge) \(Int($0.lo))-\(Int($0.hi))" })") }
+            w.view.moved = { [weak self] r in guard let self else { return }; self.defaults.set(r.minX, forKey: "tileX"); self.defaults.set(r.minY, forKey: "tileY"); self.sharedEdge = false; self.arrange(); log("arranged: \(self.engine.contacts.map { "\($0.edge) \(Int($0.lo))-\(Int($0.hi))" })") }
             w.pickDevice = { [weak self] in self?.pickDevice($0) }
             w.resized = { [weak self] a, b in guard let self else { return }; self.leave("size changed"); self.defaults.set(a, forKey: "width"); self.defaults.set(b, forKey: "height"); self.engine.unpark(); self.loadConfig(); self.arrange(); self.updateWindow() }
         }
         arrange(); updateWindow(); window!.show()
     }
 
-    private var statusText: String { (note ?? (!enabled ? Words.paused : link.ready ? Words.connected : defaults.string(forKey: "device")!.isEmpty ? Words.chooseFirst : Words.waiting)).now }
+    private var statusText: String { (note ?? (!enabled ? Words.paused : link.ready ? sharedEdge ? Words.sharedEdge : Words.connected : defaults.string(forKey: "device")!.isEmpty ? Words.chooseFirst : Words.waiting)).now }
     private func updateWindow() {
         window?.update(names: pairedNames, device: defaults.string(forKey: "device")!, width: engine.config.width, height: engine.config.height, status: statusText)
     }
@@ -174,8 +182,20 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
         setFindable(guide?.visible == true && s.pairing)
     }
 
+    /// Two apps must never move one mouse at the same time, so the tablet waits while Universal Control has it.
+    private func universalControl(_ token: Int32) {
+        var state: UInt64 = 0
+        guard notify_get_state(token, &state) == 0, (state & 2 != 0) != elsewhere else { return }
+        elsewhere.toggle(); log(elsewhere ? "Universal Control took the pointer" : "Universal Control gave the pointer back")
+        if elsewhere {
+            if let p = CGEvent(source: nil)?.location, engine.contacts.contains(where: { $0.touches(p.x, p.y) }) { sharedEdge = true; log("it uses the same edge as the tablet") }
+            leave("Universal Control")
+        }
+        refresh()
+    }
+
     private func refresh() {
-        engine.available = link.ready && enabled && tap != nil && note == nil
+        engine.available = link.ready && enabled && tap != nil && note == nil && !elsewhere
         settle()
         let symbol = engine.remote ? "cursorarrow.rays" : "ipad.landscape"
         item.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "PadSlide")
@@ -190,7 +210,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
         for c in engine.takeChanges() {
             changed = true
             switch c {
-            case .entered: log("to tablet"); cursor.park()
+            case .entered: log("to tablet"); cursor.park(at: Layout.outOfSight(screens.map(\.frame)))
             case let .left(x, y, why): log("to Mac: \(why)"); cursor.restore(to: CGPoint(x: x, y: y))
             }
         }
@@ -268,7 +288,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, CBCentralManag
             let i = NSMenuItem(title: title, action: action, keyEquivalent: ""); i.target = self; i.state = on ? .on : .off; i.representedObject = value; (m ?? menu).addItem(i)
         }
         func submenu(_ title: String, _ fill: (NSMenu) -> Void) { let i = NSMenuItem(title: title, action: nil, keyEquivalent: ""); i.submenu = NSMenu(); fill(i.submenu!); menu.addItem(i) }
-        add((note ?? (!enabled ? Words.paused : link.ready ? Words.connected(past: engine.contacts.first?.edge) : Words.waitingShort)).now, nil)
+        add((note ?? (!enabled ? Words.paused : link.ready ? sharedEdge ? Words.sharedEdge : Words.connected(past: engine.contacts.first?.edge) : Words.waitingShort)).now, nil)
         menu.addItem(.separator())
         add(Words.enable.now, #selector(toggle), on: enabled)
         add(Words.arrange.now, #selector(openArrangement))

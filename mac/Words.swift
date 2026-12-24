@@ -65,6 +65,7 @@ enum Words {
     static let noPermission = Text(en: "Waiting for the Accessibility permission", zh: "等待「辅助功能」权限")
     static let noBluetooth = Text(en: "Waiting for the Bluetooth permission", zh: "等待「蓝牙」权限")
     static let passwordField = Text(en: "A password field is using the keyboard, so you cannot cross now", zh: "有程序正独占键盘（密码框），暂不能滑过去")
+    static let sharedEdge = Text(en: "Universal Control uses this edge too. Move the tablet to a free stretch.", zh: "「通用控制」也在用这段边，请把平板挪到空着的一段")
     static let choose = Text(en: "Choose a tablet…", zh: "选择平板…")
     static let display = Text(en: "Display", zh: "显示器")
     static let openAtLogin = Text(en: "Open at Login", zh: "登录时启动")
@@ -96,7 +97,7 @@ enum Words {
     /// For the tests. A new text goes in here too.
     static var all: [Text] {
         [paused, connected, tablet, resolution, rotate, hint, windowTitle, enable, arrange, speed, slow, medium, fast, language, quit,
-         chooseFirst, waiting, waitingShort, noPermission, noBluetooth, passwordField, choose, display, openAtLogin, stuck, widthLabel, heightLabel, connected(past: nil),
+         chooseFirst, waiting, waitingShort, noPermission, noBluetooth, passwordField, sharedEdge, choose, display, openAtLogin, stuck, widthLabel, heightLabel, connected(past: nil),
          setUp, setupTitle, setupHead, setupLast, stepDone, allow, openSettings, bluetoothTitle, bluetoothStarting, bluetoothAsk, bluetoothRefused, bluetoothMissing, bluetoothOff, bluetoothOn,
          accessibilityTitle, accessibilityOff, accessibilityOn, pairTitle, pairLater, pair(with: "Mac"), connecting(to: "Mac")]
             + Edge.allCases.map { connected(past: $0) } + Edge.allCases.map { arrangement([($0, "Display"), ($0, "Display")]) }

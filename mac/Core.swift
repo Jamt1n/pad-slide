@@ -161,10 +161,7 @@ struct Engine {
     // MARK: - Crossing
 
     private mutating func tryEnter(_ dx: Double, _ dy: Double, _ x: Double, _ y: Double, _ now: Double) -> Bool {
-        guard available, macButtons.isEmpty, let c = contacts.first(where: { c in
-            let (across, along) = c.edge.vertical ? (x, y) : (y, x)
-            return c.edge.outward(dx, dy) > 0 && abs(across - c.edge.position(in: c.display)) <= 1.5 && along >= c.lo && along < c.hi
-        }) else { push = 0; return false }
+        guard available, macButtons.isEmpty, let c = contacts.first(where: { $0.edge.outward(dx, dy) > 0 && $0.touches(x, y) }) else { push = 0; return false }
         if now - lastPush > 0.3 || c.edge != pushEdge { push = 0 }
         push += c.edge.outward(dx, dy); lastPush = now; pushEdge = c.edge
         guard push >= config.pushToEnter else { return false }

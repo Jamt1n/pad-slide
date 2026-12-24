@@ -82,6 +82,8 @@ The icon is in the menu bar on a Mac and in the tray on Windows, where you right
 
 **The pointer lands in the wrong place once.** This happens when another mouse or the tablet's own touchpad moved the pointer since your last visit. Go back to the computer and cross again.
 
+**You also use Universal Control.** Apple's Universal Control moves the pointer to another Mac or iPad through an edge of the display. Put the tablet at a stretch of the edge that Universal Control does not use. If both use the same stretch, the pointer goes to one or the other, and PadSlide tells you in its menu.
+
 **The tablet does not list this Mac.** Keep the **Set Up** window open while you pair. The Mac can be found only while that window is open and no tablet is connected.
 
 **The tablet does not reconnect on Windows.** Tap the name of the PC in the tablet's Bluetooth settings. If that fails, unpair the two and pair again.
